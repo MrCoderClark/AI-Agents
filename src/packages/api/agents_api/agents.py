@@ -1073,6 +1073,7 @@ def _execute_run(run: RunDetail, graph: GraphDoc, sandbox: Sandbox) -> RunDetail
                 version=node.version,
                 entry=node.entry,
                 timeout_ms=min(max(node.timeoutMs, 1), 120_000),
+                source=node.source,
             )
         )
         failed = result.error_message is not None or result.exit_code != 0
