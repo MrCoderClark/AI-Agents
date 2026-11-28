@@ -18,6 +18,7 @@ from uuid import uuid4
 
 _MAX_TIMEOUT_MS = 120_000
 _OUTPUT_CAP = 100_000
+_SOURCE_CAP = 100_000
 _IMAGES: dict[tuple[str, str], str] = {
     ("python", "3.13"): "ghcr.io/astral-sh/uv:python3.13-bookworm-slim",
     ("node", "24"): "node:24-bookworm-slim",
@@ -30,6 +31,7 @@ class SandboxRequest:
     version: str
     entry: str
     timeout_ms: int
+    source: str = ""
 
 
 @dataclass(frozen=True)
@@ -96,6 +98,22 @@ def docker_argv(request: SandboxRequest, host_dir: Path, name: str) -> list[str]
     ]
 
 
+def write_source(host_dir: Path, request: SandboxRequest) -> None:
+    """Write the node program into the workspace as main.py or main.js."""
+    if request.source == "":
+        return
+    if "\x00" in request.source or len(request.source) > _SOURCE_CAP:
+        message = "Source is not valid text"
+        raise ValueError(message)
+    filename = "main.py" if request.runtime == "python" else "main.js"
+    root = host_dir.resolve()
+    path = (root / filename).resolve()
+    if path.parent != root:
+        message = "Source path is not in the workspace"
+        raise ValueError(message)
+    path.write_text(request.source, encoding="utf-8", newline="\n")
+
+
 class DockerSandbox:
     def run(self, request: SandboxRequest) -> SandboxResult:
         timeout_ms = min(max(request.timeout_ms, 1), _MAX_TIMEOUT_MS)
@@ -103,7 +121,9 @@ class DockerSandbox:
         started = time.perf_counter()
         try:
             with tempfile.TemporaryDirectory(prefix="agents-step-") as raw:
-                argv = docker_argv(request, Path(raw), name)
+                workspace = Path(raw)
+                write_source(workspace, request)
+                argv = docker_argv(request, workspace, name)
                 return _run_argv(argv, name, timeout_ms, started)
         except ValueError as exc:
             return _result(started, exit_code=None, error_message=str(exc))

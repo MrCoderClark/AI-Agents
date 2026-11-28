@@ -76,6 +76,29 @@ test("150 nodes warn and 201 nodes fail", () => {
   );
 });
 
+test("a runtime source round-trips and a missing source is empty", () => {
+  const doc = emptyGraph();
+  const node = createRuntimeNode("runtime-1", "python", { x: 0, y: 0 });
+  node.source = "print('hello')\n";
+  doc.nodes.push(node);
+  const parsed = parseGraph(JSON.parse(serializeGraph(doc)));
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) {
+    return;
+  }
+  const saved = parsed.doc.nodes[0];
+  assert.equal(saved?.kind === "runtime" && saved.source, "print('hello')\n");
+  const raw = JSON.parse(serializeGraph(doc)) as { nodes: Array<Record<string, unknown>> };
+  delete raw.nodes[0]?.source;
+  const again = parseGraph(raw);
+  assert.equal(again.ok, true);
+  if (!again.ok) {
+    return;
+  }
+  const loaded = again.doc.nodes[0];
+  assert.equal(loaded?.kind === "runtime" && loaded.source, "");
+});
+
 test("a python node cannot claim the Node.js version", () => {
   const doc = emptyGraph();
   const node = createRuntimeNode("runtime-1", "python", { x: 0, y: 0 });

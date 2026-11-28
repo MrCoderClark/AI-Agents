@@ -41,6 +41,7 @@ export type RuntimeNode = BaseNode & {
   runtime: RuntimeKind;
   version: string;
   entry: string;
+  source: string;
   workingDirectory: string;
   dependencies: string[];
   envKeys: string[];
@@ -124,6 +125,7 @@ export function createRuntimeNode(
     runtime,
     version: preset.version,
     entry: preset.entry,
+    source: "",
     workingDirectory: "",
     dependencies: [],
     envKeys: [],
@@ -323,6 +325,21 @@ function validateNode(node: GraphNode): GraphIssue[] {
       message: "Entry command is required.",
     });
   }
+  if (node.source.includes("\u0000")) {
+    issues.push({
+      severity: "error",
+      nodeId: node.id,
+      path: `${path}.source`,
+      message: "Source must be text.",
+    });
+  } else if (node.source.length > 100_000) {
+    issues.push({
+      severity: "error",
+      nodeId: node.id,
+      path: `${path}.source`,
+      message: "Source must be 100000 characters or fewer.",
+    });
+  }
   return issues;
 }
 
@@ -466,12 +483,25 @@ function readRuntime(
     });
     return null;
   }
+  let source = "";
+  if (value.source !== undefined) {
+    if (typeof value.source !== "string") {
+      issues.push({
+        severity: "error",
+        path: `${path}.source`,
+        message: "Source must be text.",
+      });
+      return null;
+    }
+    source = value.source;
+  }
   return {
     ...base,
     kind: "runtime",
     runtime: value.runtime,
     version: value.version,
     entry: value.entry,
+    source,
     workingDirectory: value.workingDirectory,
     dependencies,
     envKeys,
