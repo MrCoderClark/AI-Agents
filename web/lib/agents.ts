@@ -1,6 +1,9 @@
 import { parseGraph, type GraphDoc } from "@ai-agents/graph";
 
+import type { RunDetail, RunSummary } from "@/lib/run-types";
 import { apiFetch } from "@/lib/workspaces";
+
+export type { RunDetail, RunStep, RunSummary } from "@/lib/run-types";
 
 export type Agent = {
   id: string;
@@ -97,6 +100,67 @@ export async function saveGraph(
     return { ok: false, status: 502, message: "Could not read the graph" };
   }
   return { ok: true, graph: parsed.doc };
+}
+
+export async function createRun(
+  token: string,
+  workspaceId: string,
+  agentId: string,
+): Promise<{ ok: true; runId: string } | { ok: false; status: number; message: string }> {
+  const response = await apiFetch(
+    token,
+    `/workspaces/${workspaceId}/agents/${agentId}/runs`,
+    {
+      method: "POST",
+      body: JSON.stringify({ input: {} }),
+    },
+  );
+  if (!response.ok) {
+    return {
+      ok: false,
+      status: response.status,
+      message: await readError(response, "Could not start the run"),
+    };
+  }
+  const body = (await response.json()) as { run_id?: string };
+  if (!body.run_id) {
+    return { ok: false, status: 502, message: "Could not start the run" };
+  }
+  return { ok: true, runId: body.run_id };
+}
+
+export async function listRuns(
+  token: string,
+  workspaceId: string,
+  agentId: string,
+): Promise<RunSummary[]> {
+  const response = await apiFetch(
+    token,
+    `/workspaces/${workspaceId}/agents/${agentId}/runs`,
+  );
+  if (!response.ok) {
+    throw new Error(await readError(response, "Could not load runs"));
+  }
+  return (await response.json()) as RunSummary[];
+}
+
+export async function getRun(
+  token: string,
+  workspaceId: string,
+  agentId: string,
+  runId: string,
+): Promise<RunDetail | null> {
+  const response = await apiFetch(
+    token,
+    `/workspaces/${workspaceId}/agents/${agentId}/runs/${runId}`,
+  );
+  if (response.status === 404) {
+    return null;
+  }
+  if (!response.ok) {
+    throw new Error(await readError(response, "Could not load the run"));
+  }
+  return (await response.json()) as RunDetail;
 }
 
 export async function deleteAgent(

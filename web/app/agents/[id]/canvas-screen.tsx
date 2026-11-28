@@ -2,6 +2,7 @@
 
 import { serializeGraph, type GraphDoc } from "@ai-agents/graph";
 import { ReactFlowProvider } from "@xyflow/react";
+import { useRouter } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import "@xyflow/react/dist/style.css";
@@ -28,8 +29,12 @@ export function CanvasScreen({ agentId, agentName, initialDoc }: CanvasScreenPro
   const seenAgent = useRef(agentId);
   const saved = useRef(serializeGraph(initialDoc));
   const ticket = useRef(0);
+  const saveTimer = useRef<number | null>(null);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [runState, setRunState] = useState<"idle" | "starting">("idle");
+  const [runMessage, setRunMessage] = useState<string | null>(null);
+  const router = useRouter();
   if (seenAgent.current !== agentId) {
     seenAgent.current = agentId;
     initialDocRef.current = initialDoc;
@@ -49,10 +54,16 @@ export function CanvasScreen({ agentId, agentName, initialDoc }: CanvasScreenPro
       return;
     }
     setSaveStatus("pending");
-    const timer = window.setTimeout(() => {
+    saveTimer.current = window.setTimeout(() => {
+      saveTimer.current = null;
       void persist(agentId, snapshot, saved, ticket, setSaveStatus, setSaveMessage);
     }, 3000);
-    return () => window.clearTimeout(timer);
+    return () => {
+      if (saveTimer.current !== null) {
+        window.clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+      }
+    };
   }, [agentId, doc, key]);
 
   useEffect(() => {
@@ -88,12 +99,68 @@ export function CanvasScreen({ agentId, agentName, initialDoc }: CanvasScreenPro
     addNode(nodeFromDrag(drag, crypto.randomUUID(), { x: 80 + count * 32, y: 80 + count * 32 }));
   }
 
+  async function onTest() {
+    const current = useGraphStore.getState();
+    if (current.key !== agentId || current.doc.nodes.length === 0 || runState === "starting") {
+      return;
+    }
+    setRunState("starting");
+    setRunMessage(null);
+    if (saveTimer.current !== null) {
+      window.clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    const snapshot = serializeGraph(current.doc);
+    const result = await persist(agentId, snapshot, saved, ticket, setSaveStatus, setSaveMessage);
+    if (result === "failed") {
+      setRunState("idle");
+      return;
+    }
+    if (result === "stale") {
+      setRunState("idle");
+      setRunMessage("The graph changed while saving. Click Test again.");
+      return;
+    }
+    let response: Response;
+    try {
+      response = await fetch(`/api/agents/runs?agentId=${encodeURIComponent(agentId)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+    } catch {
+      setRunState("idle");
+      setRunMessage("Could not start the run");
+      return;
+    }
+    const body = (await response.json().catch(() => null)) as {
+      run_id?: string;
+      message?: string;
+    } | null;
+    if (!response.ok || !body?.run_id) {
+      setRunState("idle");
+      setRunMessage(body?.message ?? "Could not start the run");
+      return;
+    }
+    router.push(`/agents/${agentId}/runs/${body.run_id}`);
+  }
+
   return (
     <ReactFlowProvider>
       <div className="flex h-full min-h-0">
         <Palette onAdd={onAdd} />
         <div className="flex min-w-0 flex-1 flex-col">
-          <Toolbar agentName={agentName} saveStatus={saveStatus} saveMessage={saveMessage} />
+          <Toolbar
+            agentName={agentName}
+            saveStatus={saveStatus}
+            saveMessage={saveMessage}
+            canTest={key === agentId && doc.nodes.length > 0}
+            runState={runState}
+            runMessage={runMessage}
+            onTest={() => {
+              void onTest();
+            }}
+          />
           <Canvas />
         </div>
         <Inspector />
@@ -108,10 +175,18 @@ function Toolbar({
   agentName,
   saveStatus,
   saveMessage,
+  canTest,
+  runState,
+  runMessage,
+  onTest,
 }: {
   agentName: string;
   saveStatus: SaveStatus;
   saveMessage: string | null;
+  canTest: boolean;
+  runState: "idle" | "starting";
+  runMessage: string | null;
+  onTest: () => void;
 }) {
   const label =
     saveStatus === "saving"
@@ -124,7 +199,8 @@ function Toolbar({
   const tone = saveStatus === "error" ? "text-danger" : "text-muted-foreground";
   const shape = saveStatus === "error" ? "square" : saveStatus === "pending" ? "triangle" : "circle";
   return (
-    <header className="flex items-center gap-4 border-b border-border bg-surface px-4 py-3">
+    <header className="border-b border-border bg-surface">
+      <div className="flex items-center gap-4 px-4 py-3">
       <a className="shrink-0 text-sm text-primary" href="/agents">
         Agents
       </a>
@@ -152,12 +228,20 @@ function Toolbar({
       </p>
       <ZoomReadout />
       <button
-        className="rounded-md border border-border px-4 py-2 text-sm text-foreground disabled:cursor-not-allowed disabled:text-text-muted"
+        className="rounded-md border border-border px-4 py-2 text-sm text-foreground hover:bg-elevated disabled:cursor-not-allowed disabled:text-text-muted"
         type="button"
-        disabled
-        title="Test runs start in a later phase"
+        disabled={!canTest || runState === "starting"}
+        aria-busy={runState === "starting"}
+        title={
+          runState === "starting"
+            ? "Starting the run"
+            : canTest
+              ? "Record a test run from this graph"
+              : "Add a node before running"
+        }
+        onClick={onTest}
       >
-        Test
+        {runState === "starting" ? "Starting" : "Test"}
       </button>
       <button
         className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:cursor-not-allowed disabled:bg-elevated disabled:text-text-muted"
@@ -167,9 +251,17 @@ function Toolbar({
       >
         Publish
       </button>
+      </div>
+      {runMessage ? (
+        <p className="px-4 pb-3 text-xs text-danger" role="alert">
+          {runMessage}
+        </p>
+      ) : null}
     </header>
   );
 }
+
+type PersistResult = "saved" | "failed" | "stale";
 
 async function persist(
   agentId: string,
@@ -178,11 +270,11 @@ async function persist(
   ticket: { current: number },
   setSaveStatus: (status: SaveStatus) => void,
   setSaveMessage: (message: string | null) => void,
-) {
+): Promise<PersistResult> {
   if (snapshot === saved.current) {
     setSaveStatus("saved");
     setSaveMessage(null);
-    return;
+    return "saved";
   }
   const current = ticket.current + 1;
   ticket.current = current;
@@ -197,25 +289,27 @@ async function persist(
     });
   } catch {
     if (ticket.current !== current) {
-      return;
+      return "stale";
     }
     setSaveStatus("error");
     setSaveMessage("Could not save the graph");
-    return;
+    return "failed";
   }
   if (ticket.current !== current) {
-    return;
+    return "stale";
   }
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as { message?: string } | null;
     setSaveStatus("error");
     setSaveMessage(body?.message ?? "Could not save the graph");
-    return;
+    return "failed";
   }
   saved.current = snapshot;
   const latest = serializeGraph(useGraphStore.getState().doc);
-  setSaveStatus(latest === snapshot ? "saved" : "pending");
+  const fresh = latest === snapshot;
+  setSaveStatus(fresh ? "saved" : "pending");
   setSaveMessage(null);
+  return fresh ? "saved" : "stale";
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {

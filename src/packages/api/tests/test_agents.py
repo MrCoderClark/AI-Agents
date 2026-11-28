@@ -314,3 +314,155 @@ def test_empty_model_is_a_warning_and_still_saves() -> None:
     assert saved.status_code == 200
     assert report.json()["ok"] is True
     assert report.json()["issues"][0]["severity"] == "warning"
+
+
+def _two_node_graph() -> dict[str, object]:
+    runtime = _runtime_graph()
+    nodes = runtime["nodes"]
+    assert isinstance(nodes, list)
+    return {
+        "schemaVersion": 1,
+        "nodes": [
+            {
+                "id": "agent-1",
+                "kind": "agent",
+                "title": "Planner",
+                "position": {"x": 0, "y": 0},
+                "onError": "retry",
+                "timeoutMs": 1000,
+                "model": "gpt",
+                "systemPrompt": "",
+                "temperature": 0.2,
+                "maxTokens": 256,
+            },
+            nodes[0],
+        ],
+        "edges": [],
+        "viewport": {"x": 0, "y": 0, "zoom": 1},
+    }
+
+
+def test_run_requires_a_node() -> None:
+    store = InMemoryAgentStore()
+    workspace_id = uuid4()
+    store.grant(user_id="user_1", workspace_id=workspace_id)
+    with _api(store) as (client, private_pem):
+        created = client.post(
+            f"/workspaces/{workspace_id}/agents",
+            headers=_auth(private_pem, "user_1"),
+            json={"name": "Planner"},
+        )
+        agent_id = created.json()["id"]
+        rejected = client.post(
+            f"/workspaces/{workspace_id}/agents/{agent_id}/runs",
+            headers=_auth(private_pem, "user_1"),
+            json={},
+        )
+    assert rejected.status_code == 422
+    assert rejected.json()["detail"] == "Add a node before running"
+
+
+def test_run_snapshots_nodes_in_order() -> None:
+    store = InMemoryAgentStore()
+    workspace_id = uuid4()
+    store.grant(user_id="user_1", workspace_id=workspace_id)
+    graph = _two_node_graph()
+    with _api(store) as (client, private_pem):
+        created = client.post(
+            f"/workspaces/{workspace_id}/agents",
+            headers=_auth(private_pem, "user_1"),
+            json={"name": "Planner"},
+        )
+        agent_id = created.json()["id"]
+        graph_path = f"/workspaces/{workspace_id}/agents/{agent_id}/graph"
+        runs_path = f"/workspaces/{workspace_id}/agents/{agent_id}/runs"
+        saved = client.put(
+            graph_path,
+            headers=_auth(private_pem, "user_1"),
+            json=graph,
+        )
+        started = client.post(
+            runs_path,
+            headers=_auth(private_pem, "user_1"),
+            json={},
+        )
+        run_id = started.json()["run_id"]
+        loaded = client.get(
+            f"{runs_path}/{run_id}",
+            headers=_auth(private_pem, "user_1"),
+        )
+        nodes = graph["nodes"]
+        assert isinstance(nodes, list)
+        first = nodes[0]
+        assert isinstance(first, dict)
+        first["title"] = "Renamed"
+        client.put(graph_path, headers=_auth(private_pem, "user_1"), json=graph)
+        again = client.get(
+            f"{runs_path}/{run_id}",
+            headers=_auth(private_pem, "user_1"),
+        )
+        listed = client.get(runs_path, headers=_auth(private_pem, "user_1"))
+    assert saved.status_code == 200
+    assert started.status_code == 202
+    assert loaded.status_code == 200
+    body = loaded.json()
+    assert body["status"] == "queued"
+    assert body["trigger"] == "test"
+    assert body["version_id"] is None
+    assert body["finished_at"] is None
+    assert body["cost_usd"] is None
+    assert [step["title"] for step in body["steps"]] == ["Planner", "Python"]
+    assert [step["kind"] for step in body["steps"]] == ["agent", "runtime"]
+    assert body["steps"][1]["runtime"] == "python"
+    assert [step["status"] for step in body["steps"]] == ["queued", "queued"]
+    assert again.json()["steps"][0]["title"] == "Planner"
+    assert listed.json()[0]["id"] == run_id
+    assert ("run.created", "user_1", str(workspace_id), run_id) in store.audits
+    assert store.audits[-1][0] == "agent.graph_saved"
+
+
+def test_run_hides_non_members_and_other_agents() -> None:
+    store = InMemoryAgentStore()
+    workspace_id = uuid4()
+    store.grant(user_id="user_1", workspace_id=workspace_id)
+    with _api(store) as (client, private_pem):
+        created = client.post(
+            f"/workspaces/{workspace_id}/agents",
+            headers=_auth(private_pem, "user_1"),
+            json={"name": "Planner"},
+        )
+        other = client.post(
+            f"/workspaces/{workspace_id}/agents",
+            headers=_auth(private_pem, "user_1"),
+            json={"name": "Other"},
+        )
+        agent_id = created.json()["id"]
+        other_id = other.json()["id"]
+        graph_path = f"/workspaces/{workspace_id}/agents/{agent_id}/graph"
+        client.put(
+            graph_path,
+            headers=_auth(private_pem, "user_1"),
+            json=_runtime_graph(),
+        )
+        hidden = client.post(
+            f"/workspaces/{workspace_id}/agents/{agent_id}/runs",
+            headers=_auth(private_pem, "user_2"),
+            json={},
+        )
+        started = client.post(
+            f"/workspaces/{workspace_id}/agents/{agent_id}/runs",
+            headers=_auth(private_pem, "user_1"),
+            json={},
+        )
+        run_id = started.json()["run_id"]
+        stranger = client.get(
+            f"/workspaces/{workspace_id}/agents/{agent_id}/runs/{run_id}",
+            headers=_auth(private_pem, "user_2"),
+        )
+        wrong_agent = client.get(
+            f"/workspaces/{workspace_id}/agents/{other_id}/runs/{run_id}",
+            headers=_auth(private_pem, "user_1"),
+        )
+    assert hidden.status_code == 404
+    assert stranger.status_code == 404
+    assert wrong_agent.status_code == 404
