@@ -2,7 +2,6 @@
 
 import { serializeGraph, type GraphDoc } from "@ai-agents/graph";
 import { ReactFlowProvider } from "@xyflow/react";
-import { useRouter } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import "@xyflow/react/dist/style.css";
@@ -14,6 +13,13 @@ import { Rail } from "@/components/canvas/Rail";
 import { Inspector } from "@/components/inspector/Inspector";
 import type { PaletteDrag } from "@/lib/graph/drag";
 import { useGraphStore } from "@/lib/graph/store";
+import {
+  applyNodeStatus,
+  readRunFinished,
+  readStepEvent,
+  runStatusLabel,
+  type RunNodeStatus,
+} from "@/lib/run-status";
 
 type CanvasScreenProps = {
   agentId: string;
@@ -34,9 +40,13 @@ export function CanvasScreen({ agentId, agentName, initialDoc }: CanvasScreenPro
   const saveTimer = useRef<number | null>(null);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
-  const [runState, setRunState] = useState<"idle" | "starting">("idle");
+  const [runState, setRunState] = useState<RunPhase>("idle");
   const [runMessage, setRunMessage] = useState<string | null>(null);
-  const router = useRouter();
+  const [runId, setRunId] = useState<string | null>(null);
+  const [nodeStatus, setNodeStatus] = useState<Record<string, RunNodeStatus>>({});
+  const [runAnnouncement, setRunAnnouncement] = useState<string | null>(null);
+  const sourceRef = useRef<EventSource | null>(null);
+  const mounted = useRef(true);
   if (seenAgent.current !== agentId) {
     seenAgent.current = agentId;
     initialDocRef.current = initialDoc;
@@ -46,6 +56,15 @@ export function CanvasScreen({ agentId, agentName, initialDoc }: CanvasScreenPro
   useLayoutEffect(() => {
     useGraphStore.getState().hydrate(agentId, initialDocRef.current);
   }, [agentId]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      sourceRef.current?.close();
+      sourceRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (key !== agentId) {
@@ -101,19 +120,82 @@ export function CanvasScreen({ agentId, agentName, initialDoc }: CanvasScreenPro
     addNode(nodeFromDrag(drag, crypto.randomUUID(), { x: 80 + count * 32, y: 80 + count * 32 }));
   }
 
+  function followRun(nextRunId: string) {
+    sourceRef.current?.close();
+    const source = new EventSource(
+      `/api/agents/runs/stream?agentId=${encodeURIComponent(agentId)}&runId=${encodeURIComponent(nextRunId)}`,
+    );
+    sourceRef.current = source;
+    let settled = false;
+    function finish(message: string | null) {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      source.close();
+      if (sourceRef.current === source) {
+        sourceRef.current = null;
+      }
+      if (!mounted.current) {
+        return;
+      }
+      setRunState("idle");
+      if (message) {
+        setRunMessage(message);
+      }
+    }
+    function onStep(event: Event) {
+      if (!(event instanceof MessageEvent) || typeof event.data !== "string") {
+        return;
+      }
+      const step = readStepEvent(event.data);
+      if (!step || !mounted.current) {
+        return;
+      }
+      setNodeStatus((current) => applyNodeStatus(current, step));
+      setRunAnnouncement(`${step.node_title} ${runStatusLabel(step.status)}`);
+    }
+    function onFinished(event: Event) {
+      if (event instanceof MessageEvent && typeof event.data === "string" && mounted.current) {
+        const done = readRunFinished(event.data);
+        if (done) {
+          setRunAnnouncement(done.status === "success" ? "Run Success" : "Run Failed");
+        }
+      }
+      finish(null);
+    }
+    source.addEventListener("step.started", onStep);
+    source.addEventListener("step.finished", onStep);
+    source.addEventListener("step.failed", onStep);
+    source.addEventListener("run.finished", onFinished);
+    source.addEventListener("error", () => {
+      if (source.readyState === EventSource.CLOSED) {
+        finish("Could not follow the run");
+      }
+    });
+  }
+
   async function onTest() {
     const current = useGraphStore.getState();
-    if (current.key !== agentId || current.doc.nodes.length === 0 || runState === "starting") {
+    if (current.key !== agentId || current.doc.nodes.length === 0 || runState !== "idle") {
       return;
     }
     setRunState("starting");
     setRunMessage(null);
+    setRunAnnouncement(null);
+    setNodeStatus({});
+    setRunId(null);
+    sourceRef.current?.close();
+    sourceRef.current = null;
     if (saveTimer.current !== null) {
       window.clearTimeout(saveTimer.current);
       saveTimer.current = null;
     }
     const snapshot = serializeGraph(current.doc);
     const result = await persist(agentId, snapshot, saved, ticket, setSaveStatus, setSaveMessage);
+    if (!mounted.current) {
+      return;
+    }
     if (result === "failed") {
       setRunState("idle");
       return;
@@ -131,20 +213,27 @@ export function CanvasScreen({ agentId, agentName, initialDoc }: CanvasScreenPro
         body: "{}",
       });
     } catch {
-      setRunState("idle");
-      setRunMessage("Could not start the run");
+      if (mounted.current) {
+        setRunState("idle");
+        setRunMessage("Could not start the run");
+      }
       return;
     }
     const body = (await response.json().catch(() => null)) as {
       run_id?: string;
       message?: string;
     } | null;
+    if (!mounted.current) {
+      return;
+    }
     if (!response.ok || !body?.run_id) {
       setRunState("idle");
       setRunMessage(body?.message ?? "Could not start the run");
       return;
     }
-    router.push(`/agents/${agentId}/runs/${body.run_id}`);
+    setRunId(body.run_id);
+    setRunState("running");
+    followRun(body.run_id);
   }
 
   return (
@@ -159,13 +248,16 @@ export function CanvasScreen({ agentId, agentName, initialDoc }: CanvasScreenPro
             canTest={key === agentId && doc.nodes.length > 0}
             runState={runState}
             runMessage={runMessage}
+            runAnnouncement={runAnnouncement}
+            agentId={agentId}
+            runId={runId}
             onTest={() => {
               void onTest();
             }}
           />
           <div className="flex min-h-0 flex-1">
             <Palette onAdd={onAdd} />
-            <Canvas />
+            <Canvas runStatusByNode={nodeStatus} />
             <Inspector />
           </div>
         </div>
@@ -175,6 +267,7 @@ export function CanvasScreen({ agentId, agentName, initialDoc }: CanvasScreenPro
 }
 
 type SaveStatus = "saved" | "pending" | "saving" | "error";
+type RunPhase = "idle" | "starting" | "running";
 
 function Toolbar({
   agentName,
@@ -183,14 +276,20 @@ function Toolbar({
   canTest,
   runState,
   runMessage,
+  runAnnouncement,
+  agentId,
+  runId,
   onTest,
 }: {
   agentName: string;
   saveStatus: SaveStatus;
   saveMessage: string | null;
   canTest: boolean;
-  runState: "idle" | "starting";
+  runState: RunPhase;
   runMessage: string | null;
+  runAnnouncement: string | null;
+  agentId: string;
+  runId: string | null;
   onTest: () => void;
 }) {
   const label =
@@ -237,22 +336,32 @@ function Toolbar({
           <span style={{ width: 32, height: 32 }} className="rounded-full border-2 border-surface bg-accent" />
           <span style={{ width: 32, height: 32 }} className="rounded-full border-2 border-surface bg-runtime-js" />
         </div>
+        {runId ? (
+          <a
+            className="whitespace-nowrap text-sm text-primary"
+            href={`/agents/${agentId}/runs/${runId}`}
+          >
+            View run
+          </a>
+        ) : null}
         <button
           className="flex items-center gap-1.5 whitespace-nowrap rounded-md border border-border-strong bg-canvas px-4 py-2 text-sm text-foreground hover:bg-elevated disabled:cursor-not-allowed disabled:text-text-muted"
           type="button"
-          disabled={!canTest || runState === "starting"}
-          aria-busy={runState === "starting"}
+          disabled={!canTest || runState !== "idle"}
+          aria-busy={runState !== "idle"}
           title={
             runState === "starting"
               ? "Starting the run"
-              : canTest
-                ? "Record a test run from this graph"
-                : "Add a node before running"
+              : runState === "running"
+                ? "The test is running on the canvas"
+                : canTest
+                  ? "Record a test run from this graph"
+                  : "Add a node before running"
           }
           onClick={onTest}
         >
           <Icon name="play" className="size-3.5" />
-          {runState === "starting" ? "Starting" : "Test"}
+          {runState === "starting" ? "Starting" : runState === "running" ? "Running" : "Test"}
         </button>
         <button
           className="whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:cursor-not-allowed"
@@ -265,8 +374,12 @@ function Toolbar({
       </div>
       </div>
       {runMessage ? (
-        <p className="px-4 pb-3 text-xs text-danger" role="alert">
+        <p className="px-5 pb-3 text-xs text-danger" role="alert">
           {runMessage}
+        </p>
+      ) : runAnnouncement ? (
+        <p className="px-5 pb-3 text-xs text-muted-foreground" aria-live="polite">
+          {runAnnouncement}
         </p>
       ) : null}
     </header>
