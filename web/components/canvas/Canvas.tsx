@@ -46,6 +46,13 @@ export function Canvas() {
     () =>
       doc.nodes.map((node) => {
         const measured = measuredById.current.get(node.id);
+        const sized =
+          measured?.width !== undefined &&
+          measured.height !== undefined &&
+          measured.width >= 240 &&
+          measured.height >= 72
+            ? measured
+            : undefined;
         return {
           id: node.id,
           type: "graph" as const,
@@ -61,7 +68,7 @@ export function Canvas() {
           selected: node.id === selectedNodeId,
           ariaLabel:
             node.kind === "agent" ? `${node.title}, agent` : `${node.title}, ${node.runtime}`,
-          ...(measured ? { measured } : {}),
+          ...(sized ? { measured: sized } : {}),
         };
       }),
     [doc.nodes, issues, selectedNodeId, measuredTick],
@@ -185,7 +192,7 @@ export function Canvas() {
         edgesFocusable
         className="bg-canvas"
       >
-        <Background gap={20} size={1} color="var(--text-muted)" className="opacity-[0.08]" />
+        <Background gap={22} size={1.25} color="var(--border-strong)" />
         <Controls showInteractive position="bottom-left" />
         <MiniMap
           position="bottom-right"

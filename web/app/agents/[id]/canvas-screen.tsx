@@ -8,7 +8,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import "@xyflow/react/dist/style.css";
 
 import { Canvas, nodeFromDrag, ZoomReadout } from "@/components/canvas/Canvas";
+import { Icon } from "@/components/canvas/icons";
 import { Palette } from "@/components/canvas/Palette";
+import { Rail } from "@/components/canvas/Rail";
 import { Inspector } from "@/components/inspector/Inspector";
 import type { PaletteDrag } from "@/lib/graph/drag";
 import { useGraphStore } from "@/lib/graph/store";
@@ -148,7 +150,7 @@ export function CanvasScreen({ agentId, agentName, initialDoc }: CanvasScreenPro
   return (
     <ReactFlowProvider>
       <div className="flex h-full min-h-0">
-        <Palette onAdd={onAdd} />
+        <Rail agentId={agentId} />
         <div className="flex min-w-0 flex-1 flex-col">
           <Toolbar
             agentName={agentName}
@@ -161,9 +163,12 @@ export function CanvasScreen({ agentId, agentName, initialDoc }: CanvasScreenPro
               void onTest();
             }}
           />
-          <Canvas />
+          <div className="flex min-h-0 flex-1">
+            <Palette onAdd={onAdd} />
+            <Canvas />
+            <Inspector />
+          </div>
         </div>
-        <Inspector />
       </div>
     </ReactFlowProvider>
   );
@@ -200,57 +205,64 @@ function Toolbar({
   const shape = saveStatus === "error" ? "square" : saveStatus === "pending" ? "triangle" : "circle";
   return (
     <header className="border-b border-border bg-surface">
-      <div className="flex items-center gap-4 px-4 py-3">
-      <a className="shrink-0 text-sm text-primary" href="/agents">
-        Agents
-      </a>
-      <h1 className="min-w-0 flex-1 truncate text-3xl font-bold text-foreground" title={agentName}>
-        {agentName}
-      </h1>
-      <label className="flex items-center gap-2 text-xs text-muted-foreground">
-        Branch
-        <select
-          className="rounded-md border border-border bg-canvas px-2 py-2 text-sm text-foreground disabled:cursor-not-allowed disabled:text-text-muted"
+      <div className="flex h-16 items-center gap-6 px-5">
+      <div className="flex min-w-0 flex-1 items-center gap-3">
+        <h1 className="min-w-0 truncate text-xl font-semibold text-foreground" title={agentName}>
+          {agentName}
+        </h1>
+        <button
+          className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-canvas px-2 py-1 text-sm text-muted-foreground disabled:cursor-not-allowed"
+          type="button"
           disabled
+          aria-label="Branch: main"
           title="Branches start in a later phase"
-          defaultValue="draft"
         >
-          <option value="draft">draft</option>
-        </select>
-      </label>
-      <p className={`flex items-center gap-1 text-xs ${tone}`} aria-live="polite" title={saveMessage ?? undefined}>
-        <svg viewBox="0 0 16 16" className="size-3 shrink-0" aria-hidden="true">
-          {shape === "circle" ? <circle cx="8" cy="8" r="4" fill="currentColor" /> : null}
-          {shape === "triangle" ? <path d="M8 2.5 14 13.5H2Z" fill="currentColor" /> : null}
-          {shape === "square" ? <rect x="3" y="3" width="10" height="10" fill="currentColor" /> : null}
-        </svg>
-        {label}
-      </p>
-      <ZoomReadout />
-      <button
-        className="rounded-md border border-border px-4 py-2 text-sm text-foreground hover:bg-elevated disabled:cursor-not-allowed disabled:text-text-muted"
-        type="button"
-        disabled={!canTest || runState === "starting"}
-        aria-busy={runState === "starting"}
-        title={
-          runState === "starting"
-            ? "Starting the run"
-            : canTest
-              ? "Record a test run from this graph"
-              : "Add a node before running"
-        }
-        onClick={onTest}
-      >
-        {runState === "starting" ? "Starting" : "Test"}
-      </button>
-      <button
-        className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:cursor-not-allowed disabled:bg-elevated disabled:text-text-muted"
-        type="button"
-        disabled
-        title="Publish starts in a later phase"
-      >
-        Publish
-      </button>
+          <Icon name="branch" className="size-3.5" />
+          main
+          <Icon name="chevronDown" className="size-3.5 text-text-muted" />
+        </button>
+      </div>
+      <div className="flex shrink-0 items-center gap-4">
+        <p className={`flex items-center gap-1 whitespace-nowrap text-xs ${tone}`} aria-live="polite" title={saveMessage ?? undefined}>
+          <span
+            className={`size-2 shrink-0 ${shape === "square" ? "bg-current" : shape === "triangle" ? "bg-current" : "rounded-full bg-current"}`}
+            style={shape === "triangle" ? { clipPath: "polygon(50% 0, 100% 100%, 0 100%)" } : undefined}
+            aria-hidden="true"
+          />
+          {label}
+        </p>
+        <ZoomReadout />
+        <div className="flex -space-x-2" aria-hidden="true">
+          <span style={{ width: 32, height: 32 }} className="rounded-full border-2 border-surface bg-runtime-py" />
+          <span style={{ width: 32, height: 32 }} className="rounded-full border-2 border-surface bg-accent" />
+          <span style={{ width: 32, height: 32 }} className="rounded-full border-2 border-surface bg-runtime-js" />
+        </div>
+        <button
+          className="flex items-center gap-1.5 whitespace-nowrap rounded-md border border-border-strong bg-canvas px-4 py-2 text-sm text-foreground hover:bg-elevated disabled:cursor-not-allowed disabled:text-text-muted"
+          type="button"
+          disabled={!canTest || runState === "starting"}
+          aria-busy={runState === "starting"}
+          title={
+            runState === "starting"
+              ? "Starting the run"
+              : canTest
+                ? "Record a test run from this graph"
+                : "Add a node before running"
+          }
+          onClick={onTest}
+        >
+          <Icon name="play" className="size-3.5" />
+          {runState === "starting" ? "Starting" : "Test"}
+        </button>
+        <button
+          className="whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:cursor-not-allowed"
+          type="button"
+          disabled
+          title="Publish starts in a later phase"
+        >
+          Publish
+        </button>
+      </div>
       </div>
       {runMessage ? (
         <p className="px-4 pb-3 text-xs text-danger" role="alert">

@@ -1,5 +1,6 @@
 import { validateGraph, type GraphEdge, type GraphNode } from "@ai-agents/graph";
 
+import { Icon } from "@/components/canvas/icons";
 import { useGraphStore } from "@/lib/graph/store";
 
 import { AgentForm } from "./AgentForm";
@@ -17,14 +18,18 @@ export function Inspector() {
   const edge = doc.edges.find((item) => item.id === selectedEdgeId) ?? null;
   const graphIssues = validateGraph(doc).filter((issue) => issue.nodeId === undefined);
 
+  const heading = node ? node.title || "Untitled node" : edge ? "Edge" : "Inspector";
+
   if (!open) {
     return (
       <button
-        className="w-14 shrink-0 border-l border-border bg-surface px-2 text-xs text-foreground enabled:hover:bg-elevated"
+        className="flex w-14 shrink-0 flex-col items-center gap-2 border-l border-border bg-surface px-2 py-3 text-xs text-muted-foreground enabled:hover:bg-elevated enabled:hover:text-foreground"
         type="button"
         aria-expanded={false}
+        title="Open inspector"
         onClick={toggleInspector}
       >
+        <Icon name="chevronLeft" />
         Inspector
       </button>
     );
@@ -32,18 +37,22 @@ export function Inspector() {
 
   return (
     <aside
-      className="flex h-full w-80 shrink-0 flex-col gap-4 overflow-y-auto border-l border-border bg-surface p-4"
+      className="flex h-full w-80 shrink-0 flex-col gap-5 overflow-y-auto border-l border-border bg-surface p-4"
       aria-label="Inspector"
     >
       <header className="flex items-center justify-between gap-2">
-        <h2 className="text-lg font-semibold text-foreground">Inspector</h2>
+        <h2 className="min-w-0 truncate text-lg font-semibold text-foreground" title={heading}>
+          {heading}
+        </h2>
         <button
-          className="rounded-md border border-border px-2 py-2 text-xs text-foreground enabled:hover:bg-elevated"
+          className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-elevated hover:text-foreground"
           type="button"
           aria-expanded
+          aria-label="Collapse inspector"
+          title="Collapse inspector"
           onClick={toggleInspector}
         >
-          Collapse
+          <Icon name="chevronRight" />
         </button>
       </header>
       {node ? <NodeFields node={node} /> : null}
@@ -56,10 +65,11 @@ export function Inspector() {
         </div>
       ) : (
         <button
-          className="mt-auto rounded-md border border-border px-3 py-2 text-sm text-danger hover:bg-elevated"
+          className="mt-auto flex items-center justify-center gap-2 rounded-md border border-border px-3 py-2 text-sm text-danger hover:bg-elevated"
           type="button"
           onClick={removeSelection}
         >
+          <Icon name="trash" />
           {node ? "Delete node" : "Delete edge"}
         </button>
       )}
@@ -78,7 +88,7 @@ function EdgeFields({ edge }: { edge: GraphEdge }) {
   const replaceEdge = useGraphStore((state) => state.replaceEdge);
   return (
     <form className="flex flex-col gap-4" onSubmit={(event) => event.preventDefault()}>
-      <label className="flex flex-col gap-2 text-sm text-foreground">
+      <label className="flex flex-col gap-1.5 text-xs font-medium text-muted-foreground">
         Edge label
         <input
           className="rounded-md border border-border bg-canvas px-3 py-2 text-sm text-foreground"
