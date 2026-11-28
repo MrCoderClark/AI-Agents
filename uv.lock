@@ -19,6 +19,7 @@ name = "agents-api"
 version = "0.1.0"
 source = { editable = "src/packages/api" }
 dependencies = [
+    { name = "agents-runtime" },
     { name = "alembic" },
     { name = "asyncpg" },
     { name = "cryptography" },
@@ -31,6 +32,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "agents-runtime", editable = "src/packages/runtime" },
     { name = "alembic", specifier = ">=1.14" },
     { name = "asyncpg", specifier = ">=0.30" },
     { name = "cryptography", specifier = ">=44" },

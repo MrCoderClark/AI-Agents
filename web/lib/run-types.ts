@@ -7,6 +7,11 @@ export type RunStep = {
   runtime: "python" | "node" | null;
   status: string;
   attempt: number;
+  stdout: string;
+  stderr: string;
+  exit_code: number | null;
+  duration_ms: number | null;
+  error_message: string | null;
 };
 
 export type RunSummary = {

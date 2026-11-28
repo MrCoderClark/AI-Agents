@@ -52,7 +52,7 @@ class AgentRow(Base):
 
 
 class RunRow(Base):
-    """A queued test run. Nodes are snapshotted here and are not executed."""
+    """A test run. Runtime steps execute in a disposable Docker container."""
 
     __tablename__ = "runs"
 
@@ -94,6 +94,9 @@ class RunStepRow(Base):
     runtime: Mapped[str | None] = mapped_column(String(16), nullable=True)
     status: Mapped[str] = mapped_column(String(16))
     attempt: Mapped[int] = mapped_column(Integer)
+    stdout: Mapped[str | None] = mapped_column(Text, nullable=True)
+    stderr: Mapped[str | None] = mapped_column(Text, nullable=True)
+    exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     tokens: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
     error: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)

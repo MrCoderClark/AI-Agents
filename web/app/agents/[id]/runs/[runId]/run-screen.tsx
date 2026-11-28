@@ -96,7 +96,9 @@ export function RunScreen({ agentId, agentName, run, history }: RunScreenProps) 
                       <span className="block truncate text-sm text-foreground">
                         {step.title || "Untitled"}
                       </span>
-                      <span className="mt-1 block text-xs text-muted-foreground">Not finished</span>
+                      <span className="mt-1 block text-xs text-muted-foreground">
+                        {step.duration_ms === null ? "Not finished" : `${step.duration_ms} ms`}
+                      </span>
                     </span>
                     <StatusPill status={step.status} />
                   </button>
@@ -191,17 +193,21 @@ function StepDetail({
           <pre className="overflow-x-auto font-mono text-xs text-foreground">{rawJson(input)}</pre>
         ) : null}
         {tab === "Output" ? (
-          <p className="text-sm text-muted-foreground">
-            No output yet. This run is queued and has not executed.
-          </p>
+          step.stdout ? (
+            <pre className="overflow-x-auto font-mono text-xs text-foreground">{step.stdout}</pre>
+          ) : (
+            <p className="text-sm text-muted-foreground">No output.</p>
+          )
         ) : null}
         {tab === "Logs" ? (
-          <p className="text-sm text-muted-foreground">
-            No logs yet. This run is queued and has not executed.
+          <p className="whitespace-pre-wrap font-mono text-xs text-foreground">
+            {step.stderr || step.error_message || "No logs."}
           </p>
         ) : null}
         {tab === "Timing" ? (
-          <p className="text-sm text-muted-foreground">Not started.</p>
+          <p className="text-sm text-muted-foreground">
+            {step.duration_ms === null ? "Not started." : `${step.duration_ms} ms`}
+          </p>
         ) : null}
       </div>
     </div>
@@ -209,11 +215,26 @@ function StepDetail({
 }
 
 function StatusPill({ status }: { status: string }) {
-  const label = status === "queued" ? "Queued" : status;
+  const label =
+    status === "queued"
+      ? "Queued"
+      : status === "success"
+        ? "Success"
+        : status === "failed"
+          ? "Failed"
+          : status === "skipped"
+            ? "Skipped"
+            : status;
+  const tone =
+    status === "failed" ? "text-danger" : status === "success" ? "text-success" : "text-muted-foreground";
   return (
-    <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+    <span className={`inline-flex shrink-0 items-center gap-1 text-xs ${tone}`}>
       <svg viewBox="0 0 16 16" className="size-3" aria-hidden="true">
-        <circle cx="8" cy="8" r="4" fill="currentColor" />
+        {status === "failed" ? (
+          <rect x="3" y="3" width="10" height="10" fill="currentColor" />
+        ) : (
+          <circle cx="8" cy="8" r="4" fill="currentColor" />
+        )}
       </svg>
       {label}
     </span>

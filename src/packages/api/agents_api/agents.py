@@ -29,6 +29,12 @@ from agents_api.models import (
     RunStepRow,
     WorkspaceMemberRow,
 )
+from agents_runtime.sandbox import (
+    DockerSandbox,
+    Sandbox,
+    SandboxRequest,
+    SandboxResult,
+)
 
 DRAFT = "draft"
 _NAME_MAX = 80
@@ -108,6 +114,11 @@ class RunStep(BaseModel):
     runtime: Literal["python", "node"] | None
     status: str
     attempt: int
+    stdout: str = ""
+    stderr: str = ""
+    exit_code: int | None = None
+    duration_ms: int | None = None
+    error_message: str | None = None
 
 
 class RunDetail(RunSummary):
@@ -186,12 +197,13 @@ class AgentStore(Protocol):
 
 
 class InMemoryAgentStore:
-    def __init__(self) -> None:
+    def __init__(self, sandbox: Sandbox | None = None) -> None:
         self._members: set[tuple[UUID, str]] = set()
         self._agents: dict[UUID, Agent] = {}
         self._graphs: dict[UUID, GraphDoc] = {}
         self._runs: dict[UUID, RunDetail] = {}
         self.audits: list[tuple[str, str, str, str]] = []
+        self._sandbox: Sandbox = sandbox if sandbox is not None else _MemorySandbox()
         self._lock = asyncio.Lock()
 
     def grant(self, *, user_id: str, workspace_id: UUID) -> None:
@@ -316,6 +328,13 @@ class InMemoryAgentStore:
             if not graph.nodes:
                 raise EmptyGraph
             run = _queued_run(agent_id, run_input, _queued_steps(graph))
+            sandbox = self._sandbox
+        run = await asyncio.to_thread(_execute_run, run, graph, sandbox)
+        async with self._lock:
+            _require_member(self._members, user_id, workspace_id)
+            current = self._agents.get(agent_id)
+            if current is None or current.workspace_id != workspace_id:
+                return None
             self._runs[run.id] = run
             self._audit(user_id, workspace_id, "run.created", run.id)
             return run
@@ -352,8 +371,13 @@ class InMemoryAgentStore:
 
 
 class SqlAgentStore:
-    def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        sandbox: Sandbox | None = None,
+    ) -> None:
         self._sessions = sessions
+        self._sandbox: Sandbox = sandbox if sandbox is not None else DockerSandbox()
 
     async def create(
         self, *, user_id: str, workspace_id: UUID, name: str, description: str
@@ -531,7 +555,13 @@ class SqlAgentStore:
             )
             if not graph.nodes:
                 raise EmptyGraph
-            run = _queued_run(agent_id, run_input, _queued_steps(graph), now=now)
+        run = _queued_run(agent_id, run_input, _queued_steps(graph), now=now)
+        run = await asyncio.to_thread(_execute_run, run, graph, self._sandbox)
+        async with self._sessions() as session, session.begin():
+            await _bind_user(session, user_id)
+            await _require_member_row(session, user_id, workspace_id)
+            if await _owned_row(session, workspace_id, agent_id) is None:
+                return None
             await session.execute(
                 insert(RunRow).values(
                     id=run.id,
@@ -541,7 +571,7 @@ class SqlAgentStore:
                     status=run.status,
                     trigger=run.trigger,
                     started_at=run.started_at,
-                    finished_at=None,
+                    finished_at=run.finished_at,
                     cost_usd=None,
                     input=run.input,
                 )
@@ -948,10 +978,24 @@ def _detail_from_row(row: RunRow, steps: list[RunStepRow]) -> RunDetail:
                 runtime=_runtime(step.runtime),
                 status=step.status,
                 attempt=step.attempt,
+                stdout=step.stdout or "",
+                stderr=step.stderr or "",
+                exit_code=step.exit_code,
+                duration_ms=step.duration_ms,
+                error_message=_error_message(step.error),
             )
             for step in steps
         ],
     )
+
+
+def _error_message(value: dict[str, object] | None) -> str | None:
+    if value is None:
+        return None
+    message = value.get("message")
+    if isinstance(message, str):
+        return message
+    return None
 
 
 def _kind(value: str) -> Literal["agent", "runtime"]:
@@ -986,11 +1030,83 @@ def _step_row(step: RunStep, run_id: UUID, workspace_id: UUID) -> dict[str, Any]
         "runtime": step.runtime,
         "status": step.status,
         "attempt": step.attempt,
-        "duration_ms": None,
+        "stdout": step.stdout,
+        "stderr": step.stderr,
+        "exit_code": step.exit_code,
+        "duration_ms": step.duration_ms,
         "tokens": None,
-        "error": None,
+        "error": (
+            None if step.error_message is None else {"message": step.error_message}
+        ),
         "artefact_ref": None,
     }
+
+
+def _execute_run(run: RunDetail, graph: GraphDoc, sandbox: Sandbox) -> RunDetail:
+    steps: list[RunStep] = []
+    for step, node in zip(run.steps, graph.nodes, strict=True):
+        if not isinstance(node, RuntimeNode):
+            steps.append(
+                step.model_copy(
+                    update={
+                        "status": "skipped",
+                        "stderr": "Model steps are not executed in this section.",
+                        "duration_ms": 0,
+                    }
+                )
+            )
+            continue
+        if node.sandbox != "strict":
+            steps.append(
+                step.model_copy(
+                    update={
+                        "status": "failed",
+                        "error_message": "Only a strict sandbox can run.",
+                        "duration_ms": 0,
+                    }
+                )
+            )
+            continue
+        result = sandbox.run(
+            SandboxRequest(
+                runtime=node.runtime,
+                version=node.version,
+                entry=node.entry,
+                timeout_ms=min(max(node.timeoutMs, 1), 120_000),
+            )
+        )
+        failed = result.error_message is not None or result.exit_code != 0
+        steps.append(
+            step.model_copy(
+                update={
+                    "status": "failed" if failed else "success",
+                    "stdout": result.stdout,
+                    "stderr": result.stderr,
+                    "exit_code": result.exit_code,
+                    "duration_ms": result.duration_ms,
+                    "error_message": result.error_message,
+                }
+            )
+        )
+    status = "failed" if any(item.status == "failed" for item in steps) else "success"
+    return run.model_copy(
+        update={
+            "status": status,
+            "finished_at": datetime.now(UTC),
+            "steps": steps,
+        }
+    )
+
+
+class _MemorySandbox:
+    def run(self, request: SandboxRequest) -> SandboxResult:
+        return SandboxResult(
+            exit_code=0,
+            stdout="ok",
+            stderr="",
+            duration_ms=1,
+            error_message=None,
+        )
 
 
 def _require_member(
