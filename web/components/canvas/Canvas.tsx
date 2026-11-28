@@ -15,7 +15,7 @@ import {
   type Connection,
   type NodeChangeset,
 } from "@xyflow/react";
-import { useEffect, useMemo, useRef, type DragEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 
 import { readPaletteDrag, type PaletteDrag } from "@/lib/graph/drag";
 import { useGraphStore } from "@/lib/graph/store";
@@ -38,26 +38,33 @@ export function Canvas() {
   const setViewport = useGraphStore((state) => state.setViewport);
   const { screenToFlowPosition, zoomTo, fitView } = useReactFlow();
   const initialViewport = useRef(doc.viewport);
+  const measuredById = useRef(new Map<string, { width?: number; height?: number }>());
+  const [measuredTick, setMeasuredTick] = useState(0);
 
   const issues = useMemo(() => validateGraph(doc), [doc]);
   const nodes = useMemo(
     () =>
-      doc.nodes.map((node) => ({
-        id: node.id,
-        type: "graph" as const,
-        position: node.position,
-        data: {
-          node,
-          errors: issues.filter((issue) => issue.nodeId === node.id && issue.severity === "error")
-            .length,
-          warnings: issues.filter(
-            (issue) => issue.nodeId === node.id && issue.severity === "warning",
-          ).length,
-        },
-        selected: node.id === selectedNodeId,
-        ariaLabel: node.kind === "agent" ? `${node.title}, agent` : `${node.title}, ${node.runtime}`,
-      })),
-    [doc.nodes, issues, selectedNodeId],
+      doc.nodes.map((node) => {
+        const measured = measuredById.current.get(node.id);
+        return {
+          id: node.id,
+          type: "graph" as const,
+          position: node.position,
+          data: {
+            node,
+            errors: issues.filter((issue) => issue.nodeId === node.id && issue.severity === "error")
+              .length,
+            warnings: issues.filter(
+              (issue) => issue.nodeId === node.id && issue.severity === "warning",
+            ).length,
+          },
+          selected: node.id === selectedNodeId,
+          ariaLabel:
+            node.kind === "agent" ? `${node.title}, agent` : `${node.title}, ${node.runtime}`,
+          ...(measured ? { measured } : {}),
+        };
+      }),
+    [doc.nodes, issues, selectedNodeId, measuredTick],
   );
   const edges = useMemo(
     () =>
@@ -95,10 +102,18 @@ export function Canvas() {
   }, [fitView, zoomTo]);
 
   function onNodesChange(changes: NodeChangeset<(typeof nodes)[number]>) {
+    for (const node of changes.applyTo(nodes)) {
+      if (node.measured?.width !== undefined && node.measured.height !== undefined) {
+        measuredById.current.set(node.id, node.measured);
+      }
+    }
     for (const change of changes.getByType("position")) {
       if (change.position) {
         moveNode(change.id, change.position);
       }
+    }
+    if (changes.getByType("dimensions").length > 0) {
+      setMeasuredTick((tick) => tick + 1);
     }
   }
 

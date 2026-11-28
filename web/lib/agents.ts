@@ -1,3 +1,5 @@
+import { parseGraph, type GraphDoc } from "@ai-agents/graph";
+
 import { apiFetch } from "@/lib/workspaces";
 
 export type Agent = {
@@ -53,6 +55,50 @@ export async function getAgent(
   return (await response.json()) as Agent;
 }
 
+export async function getGraph(
+  token: string,
+  workspaceId: string,
+  agentId: string,
+): Promise<GraphDoc> {
+  const response = await apiFetch(
+    token,
+    `/workspaces/${workspaceId}/agents/${agentId}/graph`,
+  );
+  if (!response.ok) {
+    throw new Error(await readError(response, "Could not load the graph"));
+  }
+  const parsed = parseGraph(await response.json());
+  if (!parsed.ok) {
+    throw new Error("Could not read the graph");
+  }
+  return parsed.doc;
+}
+
+export async function saveGraph(
+  token: string,
+  workspaceId: string,
+  agentId: string,
+  graph: unknown,
+): Promise<{ ok: true; graph: GraphDoc } | { ok: false; status: number; message: string }> {
+  const response = await apiFetch(
+    token,
+    `/workspaces/${workspaceId}/agents/${agentId}/graph`,
+    { method: "PUT", body: JSON.stringify(graph) },
+  );
+  if (!response.ok) {
+    return {
+      ok: false,
+      status: response.status,
+      message: await readError(response, "Could not save the graph"),
+    };
+  }
+  const parsed = parseGraph(await response.json());
+  if (!parsed.ok) {
+    return { ok: false, status: 502, message: "Could not read the graph" };
+  }
+  return { ok: true, graph: parsed.doc };
+}
+
 export async function deleteAgent(
   token: string,
   workspaceId: string,
@@ -79,8 +125,28 @@ async function readError(
     if (typeof detail === "string") {
       return detail;
     }
+    if (typeof detail === "object" && detail !== null && "issues" in detail) {
+      const issues = detail.issues;
+      if (Array.isArray(issues)) {
+        const first = issues.find(
+          (issue) =>
+            typeof issue === "object" &&
+            issue !== null &&
+            "message" in issue &&
+            typeof issue.message === "string",
+        );
+        if (
+          first &&
+          typeof first === "object" &&
+          "message" in first &&
+          typeof first.message === "string"
+        ) {
+          return first.message;
+        }
+      }
+    }
   }
-  if (response.status === 422) {
+  if (response.status === 422 && fallback === "Could not save the agent") {
     return "Name is required";
   }
   return fallback;
