@@ -1,14 +1,17 @@
 import type { GraphNode } from "@ai-agents/graph";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 
+import { cardStatusWord, type RunNodeStatus } from "@/lib/run-status";
+
 export type CardData = {
   node: GraphNode;
   errors: number;
   warnings: number;
+  runStatus?: RunNodeStatus;
 };
 
 export function NodeCard({ data, selected }: NodeProps<Node<CardData>>) {
-  const { node, errors, warnings } = data;
+  const { node, errors, warnings, runStatus } = data;
   const kindLabel =
     node.kind === "agent" ? "Agent" : node.runtime === "python" ? "Python" : "Node.js";
   const dot =
@@ -40,7 +43,7 @@ export function NodeCard({ data, selected }: NodeProps<Node<CardData>>) {
       </header>
       <p className="mt-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
         <span>{kindLabel}</span>
-        <StatusMark errors={errors} warnings={warnings} />
+        <StatusMark errors={errors} warnings={warnings} runStatus={runStatus} />
       </p>
       {detail ? (
         <p className="mt-2 break-all rounded-md bg-elevated px-2 py-1 font-mono text-xs leading-4 text-muted-foreground">
@@ -68,12 +71,45 @@ export function NodeCard({ data, selected }: NodeProps<Node<CardData>>) {
   );
 }
 
-function StatusMark({ errors, warnings }: { errors: number; warnings: number }) {
+function StatusMark({
+  errors,
+  warnings,
+  runStatus,
+}: {
+  errors: number;
+  warnings: number;
+  runStatus?: RunNodeStatus;
+}) {
+  const word = cardStatusWord(runStatus, errors, warnings);
+  if (runStatus === "failed") {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 text-danger">
+        <span className="size-2 shrink-0 bg-danger" aria-hidden="true" />
+        {word}
+      </span>
+    );
+  }
+  if (runStatus === "success") {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 text-success">
+        <span className="size-2 shrink-0 rounded-full bg-success" aria-hidden="true" />
+        {word}
+      </span>
+    );
+  }
+  if (runStatus) {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1">
+        <span className="size-2 shrink-0 rounded-full bg-muted-foreground" aria-hidden="true" />
+        {word}
+      </span>
+    );
+  }
   if (errors > 0) {
     return (
       <span className="inline-flex shrink-0 items-center gap-1 text-danger">
         <span className="size-2 shrink-0 bg-danger" aria-hidden="true" />
-        {errors === 1 ? "1 error" : `${errors} errors`}
+        {word}
       </span>
     );
   }
@@ -85,14 +121,14 @@ function StatusMark({ errors, warnings }: { errors: number; warnings: number }) 
           style={{ clipPath: "polygon(50% 0, 100% 100%, 0 100%)" }}
           aria-hidden="true"
         />
-        {warnings === 1 ? "1 warning" : `${warnings} warnings`}
+        {word}
       </span>
     );
   }
   return (
     <span className="inline-flex shrink-0 items-center gap-1">
       <span className="size-2 shrink-0 rounded-full bg-muted-foreground" aria-hidden="true" />
-      Idle
+      {word}
     </span>
   );
 }

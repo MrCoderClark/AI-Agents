@@ -2,6 +2,7 @@ import {
   createAgentNode,
   createRuntimeNode,
   validateGraph,
+  type GraphIssue,
   type GraphNode,
 } from "@ai-agents/graph";
 import {
@@ -19,6 +20,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 
 import { readPaletteDrag, type PaletteDrag } from "@/lib/graph/drag";
 import { useGraphStore } from "@/lib/graph/store";
+import { cardStatusWord, type RunNodeStatus } from "@/lib/run-status";
 
 import { EdgePill } from "./EdgePill";
 import { NodeCard } from "./NodeCard";
@@ -26,7 +28,11 @@ import { NodeCard } from "./NodeCard";
 const nodeTypes = { graph: NodeCard };
 const edgeTypes = { pill: EdgePill };
 
-export function Canvas() {
+export function Canvas({
+  runStatusByNode,
+}: {
+  runStatusByNode: Record<string, RunNodeStatus>;
+}) {
   const doc = useGraphStore((state) => state.doc);
   const selectedNodeId = useGraphStore((state) => state.selectedNodeId);
   const selectedEdgeId = useGraphStore((state) => state.selectedEdgeId);
@@ -64,14 +70,14 @@ export function Canvas() {
             warnings: issues.filter(
               (issue) => issue.nodeId === node.id && issue.severity === "warning",
             ).length,
+            runStatus: runStatusByNode[node.id],
           },
           selected: node.id === selectedNodeId,
-          ariaLabel:
-            node.kind === "agent" ? `${node.title}, agent` : `${node.title}, ${node.runtime}`,
+          ariaLabel: nodeLabel(node, issues, runStatusByNode[node.id]),
           ...(sized ? { measured: sized } : {}),
         };
       }),
-    [doc.nodes, issues, selectedNodeId, measuredTick],
+    [doc.nodes, issues, runStatusByNode, selectedNodeId, measuredTick],
   );
   const edges = useMemo(
     () =>
@@ -206,7 +212,11 @@ export function Canvas() {
       <div className="sr-only" role="tree" aria-label="Graph">
         {doc.nodes.map((node) => (
           <div key={node.id} role="treeitem" aria-selected={node.id === selectedNodeId} tabIndex={-1}>
-            {node.kind === "agent" ? `${node.title}, agent` : `${node.title}, ${node.runtime}`}
+            {nodeLabel(
+              node,
+              issues,
+              runStatusByNode[node.id],
+            )}
           </div>
         ))}
       </div>
@@ -237,6 +247,21 @@ export function ZoomReadout() {
       {Math.round(zoom * 100)}%
     </span>
   );
+}
+
+function nodeLabel(
+  node: GraphNode,
+  issues: GraphIssue[],
+  runStatus: RunNodeStatus | undefined,
+): string {
+  const kind = node.kind === "agent" ? "agent" : node.runtime;
+  const errors = issues.filter(
+    (issue) => issue.nodeId === node.id && issue.severity === "error",
+  ).length;
+  const warnings = issues.filter(
+    (issue) => issue.nodeId === node.id && issue.severity === "warning",
+  ).length;
+  return `${node.title}, ${kind}, ${cardStatusWord(runStatus, errors, warnings)}`;
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
