@@ -2,16 +2,24 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, BeforeValidator, Field
-from sqlalchemy import delete, insert, select, text, update as sql_update
+from sqlalchemy import delete, insert, select, text
+from sqlalchemy import update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agents_api.auth import AccessToken, require_access_token
 from agents_api.db import get_sessionmaker
+from agents_api.graph import (
+    GraphDoc,
+    ValidationReport,
+    document_json,
+    empty_graph,
+    parse_graph,
+)
 from agents_api.models import AgentRow, AuditLogRow, WorkspaceMemberRow
 
 DRAFT = "draft"
@@ -39,16 +47,22 @@ class AgentCreate(BaseModel):
 
 
 class AgentUpdate(BaseModel):
-    name: Annotated[
-        str,
-        BeforeValidator(_strip_text),
-        Field(min_length=1, max_length=_NAME_MAX),
-    ] | None = None
-    description: Annotated[
-        str,
-        BeforeValidator(_strip_text),
-        Field(max_length=_DESCRIPTION_MAX),
-    ] | None = None
+    name: (
+        Annotated[
+            str,
+            BeforeValidator(_strip_text),
+            Field(min_length=1, max_length=_NAME_MAX),
+        ]
+        | None
+    ) = None
+    description: (
+        Annotated[
+            str,
+            BeforeValidator(_strip_text),
+            Field(max_length=_DESCRIPTION_MAX),
+        ]
+        | None
+    ) = None
     status: Literal["draft", "paused"] | None = None
 
 
@@ -92,12 +106,26 @@ class AgentStore(Protocol):
         self, *, user_id: str, workspace_id: UUID, agent_id: UUID
     ) -> bool: ...
 
+    async def get_graph(
+        self, *, user_id: str, workspace_id: UUID, agent_id: UUID
+    ) -> GraphDoc | None: ...
+
+    async def save_graph(
+        self,
+        *,
+        user_id: str,
+        workspace_id: UUID,
+        agent_id: UUID,
+        graph: GraphDoc,
+    ) -> GraphDoc | None: ...
+
 
 class InMemoryAgentStore:
     def __init__(self) -> None:
         self._members: set[tuple[UUID, str]] = set()
         self._agents: dict[UUID, Agent] = {}
-        self.audits: list[tuple[str, str, str]] = []
+        self._graphs: dict[UUID, GraphDoc] = {}
+        self.audits: list[tuple[str, str, str, str]] = []
         self._lock = asyncio.Lock()
 
     def grant(self, *, user_id: str, workspace_id: UUID) -> None:
@@ -162,17 +190,43 @@ class InMemoryAgentStore:
             self._audit(user_id, workspace_id, "agent.updated", agent_id)
             return updated
 
-    async def delete(
-        self, *, user_id: str, workspace_id: UUID, agent_id: UUID
-    ) -> bool:
+    async def delete(self, *, user_id: str, workspace_id: UUID, agent_id: UUID) -> bool:
         async with self._lock:
             _require_member(self._members, user_id, workspace_id)
             current = self._agents.get(agent_id)
             if current is None or current.workspace_id != workspace_id:
                 return False
             del self._agents[agent_id]
+            self._graphs.pop(agent_id, None)
             self._audit(user_id, workspace_id, "agent.deleted", agent_id)
             return True
+
+    async def get_graph(
+        self, *, user_id: str, workspace_id: UUID, agent_id: UUID
+    ) -> GraphDoc | None:
+        async with self._lock:
+            _require_member(self._members, user_id, workspace_id)
+            current = self._agents.get(agent_id)
+            if current is None or current.workspace_id != workspace_id:
+                return None
+            return self._graphs.get(agent_id, empty_graph())
+
+    async def save_graph(
+        self,
+        *,
+        user_id: str,
+        workspace_id: UUID,
+        agent_id: UUID,
+        graph: GraphDoc,
+    ) -> GraphDoc | None:
+        async with self._lock:
+            _require_member(self._members, user_id, workspace_id)
+            current = self._agents.get(agent_id)
+            if current is None or current.workspace_id != workspace_id:
+                return None
+            self._graphs[agent_id] = graph
+            self._audit(user_id, workspace_id, "agent.graph_saved", agent_id)
+            return graph
 
     def _audit(
         self, user_id: str, workspace_id: UUID, action: str, agent_id: UUID
@@ -263,9 +317,7 @@ class SqlAgentStore:
             if row is None:
                 return None
             await session.execute(
-                sql_update(AgentRow)
-                .where(AgentRow.id == agent_id)
-                .values(**changes)
+                sql_update(AgentRow).where(AgentRow.id == agent_id).values(**changes)
             )
             await _audit(
                 session,
@@ -278,9 +330,7 @@ class SqlAgentStore:
             await session.refresh(row)
             return _agent_from_row(row)
 
-    async def delete(
-        self, *, user_id: str, workspace_id: UUID, agent_id: UUID
-    ) -> bool:
+    async def delete(self, *, user_id: str, workspace_id: UUID, agent_id: UUID) -> bool:
         now = datetime.now(UTC)
         async with self._sessions() as session, session.begin():
             await _bind_user(session, user_id)
@@ -298,6 +348,49 @@ class SqlAgentStore:
             )
             await session.execute(delete(AgentRow).where(AgentRow.id == agent_id))
             return True
+
+    async def get_graph(
+        self, *, user_id: str, workspace_id: UUID, agent_id: UUID
+    ) -> GraphDoc | None:
+        async with self._sessions() as session, session.begin():
+            await _bind_user(session, user_id)
+            await _require_member_row(session, user_id, workspace_id)
+            row = await _owned_row(session, workspace_id, agent_id)
+            if row is None:
+                return None
+            if row.draft_graph is None:
+                return empty_graph()
+            return GraphDoc.model_validate(row.draft_graph)
+
+    async def save_graph(
+        self,
+        *,
+        user_id: str,
+        workspace_id: UUID,
+        agent_id: UUID,
+        graph: GraphDoc,
+    ) -> GraphDoc | None:
+        now = datetime.now(UTC)
+        async with self._sessions() as session, session.begin():
+            await _bind_user(session, user_id)
+            await _require_member_row(session, user_id, workspace_id)
+            row = await _owned_row(session, workspace_id, agent_id)
+            if row is None:
+                return None
+            await session.execute(
+                sql_update(AgentRow)
+                .where(AgentRow.id == agent_id)
+                .values(draft_graph=document_json(graph))
+            )
+            await _audit(
+                session,
+                user_id=user_id,
+                workspace_id=workspace_id,
+                action="agent.graph_saved",
+                agent_id=agent_id,
+                ts=now,
+            )
+            return graph
 
 
 def get_agent_store() -> AgentStore:
@@ -392,6 +485,74 @@ async def update_agent(
     if agent is None:
         raise HTTPException(status_code=404, detail="Agent not found")
     return agent
+
+
+@router.get("/workspaces/{workspace_id}/agents/{agent_id}/graph")
+async def get_graph(
+    workspace_id: UUID,
+    agent_id: UUID,
+    token: AccessToken = Depends(require_access_token),
+    store: AgentStore = Depends(get_agent_store),
+) -> GraphDoc:
+    try:
+        graph = await store.get_graph(
+            user_id=token.subject,
+            workspace_id=workspace_id,
+            agent_id=agent_id,
+        )
+    except MissingWorkspace:
+        raise HTTPException(status_code=404, detail="Workspace not found") from None
+    if graph is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return graph
+
+
+@router.put("/workspaces/{workspace_id}/agents/{agent_id}/graph")
+async def put_graph(
+    workspace_id: UUID,
+    agent_id: UUID,
+    body: dict[str, Any],
+    token: AccessToken = Depends(require_access_token),
+    store: AgentStore = Depends(get_agent_store),
+) -> GraphDoc:
+    doc, issues = parse_graph(body)
+    if doc is None:
+        report = ValidationReport(ok=False, issues=issues)
+        raise HTTPException(status_code=422, detail=report.model_dump())
+    try:
+        saved = await store.save_graph(
+            user_id=token.subject,
+            workspace_id=workspace_id,
+            agent_id=agent_id,
+            graph=doc,
+        )
+    except MissingWorkspace:
+        raise HTTPException(status_code=404, detail="Workspace not found") from None
+    if saved is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return saved
+
+
+@router.post("/workspaces/{workspace_id}/agents/{agent_id}/graph/validate")
+async def validate_graph_route(
+    workspace_id: UUID,
+    agent_id: UUID,
+    body: dict[str, Any],
+    token: AccessToken = Depends(require_access_token),
+    store: AgentStore = Depends(get_agent_store),
+) -> ValidationReport:
+    try:
+        existing = await store.get_graph(
+            user_id=token.subject,
+            workspace_id=workspace_id,
+            agent_id=agent_id,
+        )
+    except MissingWorkspace:
+        raise HTTPException(status_code=404, detail="Workspace not found") from None
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    doc, issues = parse_graph(body)
+    return ValidationReport(ok=doc is not None, issues=issues)
 
 
 @router.delete("/workspaces/{workspace_id}/agents/{agent_id}", status_code=204)

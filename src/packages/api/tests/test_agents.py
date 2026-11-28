@@ -16,6 +16,32 @@ ISSUER = "http://localhost:3000"
 AUDIENCE = "agents-api"
 
 
+def _runtime_graph() -> dict[str, object]:
+    return {
+        "schemaVersion": 1,
+        "nodes": [
+            {
+                "id": "runtime-1",
+                "kind": "runtime",
+                "title": "Python",
+                "position": {"x": 10, "y": 20},
+                "onError": "retry",
+                "timeoutMs": 60000,
+                "runtime": "python",
+                "version": "3.13",
+                "entry": "uv run main.py",
+                "workingDirectory": "",
+                "dependencies": [],
+                "envKeys": [],
+                "tools": ["git"],
+                "sandbox": "strict",
+            }
+        ],
+        "edges": [],
+        "viewport": {"x": 0, "y": 0, "zoom": 1},
+    }
+
+
 def test_agents_require_a_bearer_token() -> None:
     store = InMemoryAgentStore()
     workspace_id = uuid4()
@@ -182,3 +208,109 @@ def _api(store: InMemoryAgentStore) -> Iterator[tuple[TestClient, bytes]]:
             yield client, private_pem
     finally:
         app.dependency_overrides.clear()
+
+
+def test_graph_starts_empty_then_round_trips() -> None:
+    store = InMemoryAgentStore()
+    workspace_id = uuid4()
+    store.grant(user_id="user_1", workspace_id=workspace_id)
+    with _api(store) as (client, private_pem):
+        created = client.post(
+            f"/workspaces/{workspace_id}/agents",
+            headers=_auth(private_pem, "user_1"),
+            json={"name": "Planner"},
+        )
+        agent_id = created.json()["id"]
+        path = f"/workspaces/{workspace_id}/agents/{agent_id}/graph"
+        initial = client.get(path, headers=_auth(private_pem, "user_1"))
+        saved = client.put(
+            path,
+            headers=_auth(private_pem, "user_1"),
+            json=_runtime_graph(),
+        )
+        loaded = client.get(path, headers=_auth(private_pem, "user_1"))
+    assert initial.status_code == 200
+    assert initial.json()["nodes"] == []
+    assert saved.status_code == 200
+    assert saved.json()["nodes"][0]["tools"] == ["git"]
+    assert loaded.json()["nodes"][0]["id"] == "runtime-1"
+    assert store.audits[-1][0] == "agent.graph_saved"
+
+
+def test_graph_rejects_a_self_edge_and_hides_non_members() -> None:
+    store = InMemoryAgentStore()
+    workspace_id = uuid4()
+    store.grant(user_id="user_1", workspace_id=workspace_id)
+    with _api(store) as (client, private_pem):
+        created = client.post(
+            f"/workspaces/{workspace_id}/agents",
+            headers=_auth(private_pem, "user_1"),
+            json={"name": "Planner"},
+        )
+        agent_id = created.json()["id"]
+        path = f"/workspaces/{workspace_id}/agents/{agent_id}/graph"
+        graph = _runtime_graph()
+        graph["edges"] = [
+            {"id": "edge-1", "source": "runtime-1", "target": "runtime-1"}
+        ]
+        rejected = client.put(
+            path,
+            headers=_auth(private_pem, "user_1"),
+            json=graph,
+        )
+        hidden = client.get(path, headers=_auth(private_pem, "user_2"))
+        report = client.post(
+            f"{path}/validate",
+            headers=_auth(private_pem, "user_1"),
+            json=graph,
+        )
+    assert rejected.status_code == 422
+    assert report.status_code == 200
+    assert report.json()["ok"] is False
+    assert hidden.status_code == 404
+
+
+def test_empty_model_is_a_warning_and_still_saves() -> None:
+    store = InMemoryAgentStore()
+    workspace_id = uuid4()
+    store.grant(user_id="user_1", workspace_id=workspace_id)
+    graph = {
+        "schemaVersion": 1,
+        "nodes": [
+            {
+                "id": "agent-1",
+                "kind": "agent",
+                "title": "Agent",
+                "position": {"x": 0, "y": 0},
+                "onError": "retry",
+                "timeoutMs": 1000,
+                "model": "",
+                "systemPrompt": "",
+                "temperature": 0.2,
+                "maxTokens": 256,
+            }
+        ],
+        "edges": [],
+        "viewport": {"x": 0, "y": 0, "zoom": 1},
+    }
+    with _api(store) as (client, private_pem):
+        created = client.post(
+            f"/workspaces/{workspace_id}/agents",
+            headers=_auth(private_pem, "user_1"),
+            json={"name": "Planner"},
+        )
+        agent_id = created.json()["id"]
+        path = f"/workspaces/{workspace_id}/agents/{agent_id}/graph"
+        saved = client.put(
+            path,
+            headers=_auth(private_pem, "user_1"),
+            json=graph,
+        )
+        report = client.post(
+            f"{path}/validate",
+            headers=_auth(private_pem, "user_1"),
+            json=graph,
+        )
+    assert saved.status_code == 200
+    assert report.json()["ok"] is True
+    assert report.json()["issues"][0]["severity"] == "warning"
