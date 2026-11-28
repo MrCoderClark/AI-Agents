@@ -12,6 +12,7 @@ export function Inspector() {
   const selectedNodeId = useGraphStore((state) => state.selectedNodeId);
   const selectedEdgeId = useGraphStore((state) => state.selectedEdgeId);
   const toggleInspector = useGraphStore((state) => state.toggleInspector);
+  const removeSelection = useGraphStore((state) => state.removeSelection);
   const node = doc.nodes.find((item) => item.id === selectedNodeId) ?? null;
   const edge = doc.edges.find((item) => item.id === selectedEdgeId) ?? null;
   const graphIssues = validateGraph(doc).filter((issue) => issue.nodeId === undefined);
@@ -53,7 +54,15 @@ export function Inspector() {
           <p className="text-sm text-foreground">{doc.nodes.length} nodes</p>
           <IssueList issues={graphIssues} />
         </div>
-      ) : null}
+      ) : (
+        <button
+          className="mt-auto rounded-md border border-border px-3 py-2 text-sm text-danger hover:bg-elevated"
+          type="button"
+          onClick={removeSelection}
+        >
+          {node ? "Delete node" : "Delete edge"}
+        </button>
+      )}
     </aside>
   );
 }

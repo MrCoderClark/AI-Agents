@@ -406,15 +406,16 @@ def test_run_snapshots_nodes_in_order() -> None:
     assert started.status_code == 202
     assert loaded.status_code == 200
     body = loaded.json()
-    assert body["status"] == "queued"
+    assert body["status"] == "success"
     assert body["trigger"] == "test"
     assert body["version_id"] is None
-    assert body["finished_at"] is None
+    assert body["finished_at"] is not None
     assert body["cost_usd"] is None
     assert [step["title"] for step in body["steps"]] == ["Planner", "Python"]
     assert [step["kind"] for step in body["steps"]] == ["agent", "runtime"]
     assert body["steps"][1]["runtime"] == "python"
-    assert [step["status"] for step in body["steps"]] == ["queued", "queued"]
+    assert body["steps"][1]["stdout"] == "ok"
+    assert [step["status"] for step in body["steps"]] == ["skipped", "success"]
     assert again.json()["steps"][0]["title"] == "Planner"
     assert listed.json()[0]["id"] == run_id
     assert ("run.created", "user_1", str(workspace_id), run_id) in store.audits

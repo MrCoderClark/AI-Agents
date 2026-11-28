@@ -161,10 +161,16 @@ export function Canvas() {
           event.preventDefault();
           event.dataTransfer.dropEffect = "move";
         }}
-        onSelectionChange={({ nodes: selectedNodes, edges: selectedEdges }) => {
-          const nodeId = selectedNodes[0]?.id ?? null;
-          selectNode(nodeId);
-          selectEdge(nodeId ? null : (selectedEdges[0]?.id ?? null));
+        onNodeClick={(_event, node) => {
+          selectNode(node.id);
+        }}
+        onEdgeClick={(_event, edge) => {
+          selectNode(null);
+          selectEdge(edge.id);
+        }}
+        onPaneClick={() => {
+          selectNode(null);
+          selectEdge(null);
         }}
         onMoveEnd={(_event, viewport) => setViewport(viewport)}
         defaultViewport={initialViewport.current}

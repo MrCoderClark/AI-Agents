@@ -90,8 +90,8 @@ export function CanvasScreen({ agentId, agentName, initialDoc }: CanvasScreenPro
         removeSelection();
       }
     }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [agentId, removeSelection, toggleInspector]);
 
   function onAdd(drag: PaletteDrag) {
