@@ -47,16 +47,22 @@ class AgentCreate(BaseModel):
 
 
 class AgentUpdate(BaseModel):
-    name: Annotated[
-        str,
-        BeforeValidator(_strip_text),
-        Field(min_length=1, max_length=_NAME_MAX),
-    ] | None = None
-    description: Annotated[
-        str,
-        BeforeValidator(_strip_text),
-        Field(max_length=_DESCRIPTION_MAX),
-    ] | None = None
+    name: (
+        Annotated[
+            str,
+            BeforeValidator(_strip_text),
+            Field(min_length=1, max_length=_NAME_MAX),
+        ]
+        | None
+    ) = None
+    description: (
+        Annotated[
+            str,
+            BeforeValidator(_strip_text),
+            Field(max_length=_DESCRIPTION_MAX),
+        ]
+        | None
+    ) = None
     status: Literal["draft", "paused"] | None = None
 
 
@@ -184,9 +190,7 @@ class InMemoryAgentStore:
             self._audit(user_id, workspace_id, "agent.updated", agent_id)
             return updated
 
-    async def delete(
-        self, *, user_id: str, workspace_id: UUID, agent_id: UUID
-    ) -> bool:
+    async def delete(self, *, user_id: str, workspace_id: UUID, agent_id: UUID) -> bool:
         async with self._lock:
             _require_member(self._members, user_id, workspace_id)
             current = self._agents.get(agent_id)
@@ -313,9 +317,7 @@ class SqlAgentStore:
             if row is None:
                 return None
             await session.execute(
-                sql_update(AgentRow)
-                .where(AgentRow.id == agent_id)
-                .values(**changes)
+                sql_update(AgentRow).where(AgentRow.id == agent_id).values(**changes)
             )
             await _audit(
                 session,
@@ -328,9 +330,7 @@ class SqlAgentStore:
             await session.refresh(row)
             return _agent_from_row(row)
 
-    async def delete(
-        self, *, user_id: str, workspace_id: UUID, agent_id: UUID
-    ) -> bool:
+    async def delete(self, *, user_id: str, workspace_id: UUID, agent_id: UUID) -> bool:
         now = datetime.now(UTC)
         async with self._sessions() as session, session.begin():
             await _bind_user(session, user_id)
