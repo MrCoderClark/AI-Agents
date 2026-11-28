@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal, Protocol
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from sqlalchemy import delete, insert, select, text
 from sqlalchemy import update as sql_update
@@ -39,6 +42,9 @@ from agents_runtime.sandbox import (
 DRAFT = "draft"
 _NAME_MAX = 80
 _DESCRIPTION_MAX = 2000
+_pending_graphs: dict[UUID, GraphDoc] = {}
+_drivers: set[UUID] = set()
+_driver_guard = asyncio.Lock()
 
 
 def _strip_text(value: object) -> object:
@@ -187,6 +193,10 @@ class AgentStore(Protocol):
         run_input: dict[str, Any],
     ) -> RunDetail | None: ...
 
+    def drive_run(
+        self, *, user_id: str, workspace_id: UUID, agent_id: UUID, run_id: UUID
+    ) -> AsyncIterator[str]: ...
+
     async def get_run(
         self, *, user_id: str, workspace_id: UUID, agent_id: UUID, run_id: UUID
     ) -> RunDetail | None: ...
@@ -328,16 +338,27 @@ class InMemoryAgentStore:
             if not graph.nodes:
                 raise EmptyGraph
             run = _queued_run(agent_id, run_input, _queued_steps(graph))
-            sandbox = self._sandbox
-        run = await asyncio.to_thread(_execute_run, run, graph, sandbox)
-        async with self._lock:
-            _require_member(self._members, user_id, workspace_id)
-            current = self._agents.get(agent_id)
-            if current is None or current.workspace_id != workspace_id:
-                return None
             self._runs[run.id] = run
+            _pending_graphs[run.id] = graph
             self._audit(user_id, workspace_id, "run.created", run.id)
             return run
+
+    def drive_run(
+        self, *, user_id: str, workspace_id: UUID, agent_id: UUID, run_id: UUID
+    ) -> AsyncIterator[str]:
+        return _drive_run(
+            user_id=user_id,
+            workspace_id=workspace_id,
+            agent_id=agent_id,
+            run_id=run_id,
+            load=self.get_run,
+            publish=self._publish_run,
+            sandbox=self._sandbox,
+        )
+
+    async def _publish_run(self, updated: RunDetail) -> None:
+        async with self._lock:
+            self._runs[updated.id] = updated
 
     async def get_run(
         self, *, user_id: str, workspace_id: UUID, agent_id: UUID, run_id: UUID
@@ -555,13 +576,7 @@ class SqlAgentStore:
             )
             if not graph.nodes:
                 raise EmptyGraph
-        run = _queued_run(agent_id, run_input, _queued_steps(graph), now=now)
-        run = await asyncio.to_thread(_execute_run, run, graph, self._sandbox)
-        async with self._sessions() as session, session.begin():
-            await _bind_user(session, user_id)
-            await _require_member_row(session, user_id, workspace_id)
-            if await _owned_row(session, workspace_id, agent_id) is None:
-                return None
+            run = _queued_run(agent_id, run_input, _queued_steps(graph), now=now)
             await session.execute(
                 insert(RunRow).values(
                     id=run.id,
@@ -589,7 +604,54 @@ class SqlAgentStore:
                 agent_id=run.id,
                 ts=now,
             )
-            return run
+        _pending_graphs[run.id] = graph
+        return run
+
+    def drive_run(
+        self, *, user_id: str, workspace_id: UUID, agent_id: UUID, run_id: UUID
+    ) -> AsyncIterator[str]:
+        return _drive_run(
+            user_id=user_id,
+            workspace_id=workspace_id,
+            agent_id=agent_id,
+            run_id=run_id,
+            load=self.get_run,
+            publish=lambda updated: self._publish_run(
+                user_id=user_id, workspace_id=workspace_id, updated=updated
+            ),
+            sandbox=self._sandbox,
+        )
+
+    async def _publish_run(
+        self, *, user_id: str, workspace_id: UUID, updated: RunDetail
+    ) -> None:
+        async with self._sessions() as session, session.begin():
+            await _bind_user(session, user_id)
+            await session.execute(
+                sql_update(RunRow)
+                .where(
+                    RunRow.id == updated.id,
+                    RunRow.workspace_id == workspace_id,
+                )
+                .values(status=updated.status, finished_at=updated.finished_at)
+            )
+            for step in updated.steps:
+                await session.execute(
+                    sql_update(RunStepRow)
+                    .where(RunStepRow.id == step.id)
+                    .values(
+                        status=step.status,
+                        stdout=step.stdout,
+                        stderr=step.stderr,
+                        exit_code=step.exit_code,
+                        duration_ms=step.duration_ms,
+                        error=(
+                            None
+                            if step.error_message is None
+                            else {"message": step.error_message}
+                        ),
+                    )
+                )
 
     async def get_run(
         self, *, user_id: str, workspace_id: UUID, agent_id: UUID, run_id: UUID
@@ -867,6 +929,37 @@ async def get_run(
     return run
 
 
+@router.get("/workspaces/{workspace_id}/agents/{agent_id}/runs/{run_id}/stream")
+async def stream_run(
+    workspace_id: UUID,
+    agent_id: UUID,
+    run_id: UUID,
+    token: AccessToken = Depends(require_access_token),
+    store: AgentStore = Depends(get_agent_store),
+) -> StreamingResponse:
+    try:
+        run = await store.get_run(
+            user_id=token.subject,
+            workspace_id=workspace_id,
+            agent_id=agent_id,
+            run_id=run_id,
+        )
+    except MissingWorkspace:
+        raise HTTPException(status_code=404, detail="Workspace not found") from None
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    return StreamingResponse(
+        store.drive_run(
+            user_id=token.subject,
+            workspace_id=workspace_id,
+            agent_id=agent_id,
+            run_id=run_id,
+        ),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @router.delete("/workspaces/{workspace_id}/agents/{agent_id}", status_code=204)
 async def delete_agent(
     workspace_id: UUID,
@@ -1042,60 +1135,202 @@ def _step_row(step: RunStep, run_id: UUID, workspace_id: UUID) -> dict[str, Any]
     }
 
 
-def _execute_run(run: RunDetail, graph: GraphDoc, sandbox: Sandbox) -> RunDetail:
-    steps: list[RunStep] = []
-    for step, node in zip(run.steps, graph.nodes, strict=True):
-        if not isinstance(node, RuntimeNode):
-            steps.append(
-                step.model_copy(
-                    update={
-                        "status": "skipped",
-                        "stderr": "Model steps are not executed in this section.",
-                        "duration_ms": 0,
-                    }
-                )
-            )
-            continue
-        if node.sandbox != "strict":
-            steps.append(
-                step.model_copy(
-                    update={
-                        "status": "failed",
-                        "error_message": "Only a strict sandbox can run.",
-                        "duration_ms": 0,
-                    }
-                )
-            )
-            continue
-        result = sandbox.run(
-            SandboxRequest(
-                runtime=node.runtime,
-                version=node.version,
-                entry=node.entry,
-                timeout_ms=min(max(node.timeoutMs, 1), 120_000),
-            )
+def _sse(event: str, payload: dict[str, object]) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload)}\n\n"
+
+
+def _step_event(run: RunDetail, step: RunStep) -> dict[str, object]:
+    return {
+        "run_id": str(run.id),
+        "step_id": str(step.id),
+        "node_id": step.node_id,
+        "node_title": step.title,
+        "status": step.status,
+        "stdout": step.stdout,
+        "stderr": step.stderr,
+        "exit_code": step.exit_code,
+        "duration_ms": step.duration_ms,
+        "error_message": step.error_message,
+    }
+
+
+def _run_event(run: RunDetail) -> dict[str, object]:
+    finished = None if run.finished_at is None else run.finished_at.isoformat()
+    return {"run_id": str(run.id), "status": run.status, "finished_at": finished}
+
+
+def _replay(run: RunDetail) -> list[str]:
+    events: list[str] = []
+    for step in run.steps:
+        name = "step.failed" if step.status == "failed" else "step.finished"
+        events.append(_sse(name, _step_event(run, step)))
+    events.append(_sse("run.finished", _run_event(run)))
+    return events
+
+
+def _other_step(step: RunStep, node: object) -> RunStep:
+    if not isinstance(node, RuntimeNode):
+        return step.model_copy(
+            update={
+                "status": "skipped",
+                "stderr": "Model steps are not executed in this section.",
+                "duration_ms": 0,
+            }
         )
-        failed = result.error_message is not None or result.exit_code != 0
-        steps.append(
-            step.model_copy(
-                update={
-                    "status": "failed" if failed else "success",
-                    "stdout": result.stdout,
-                    "stderr": result.stderr,
-                    "exit_code": result.exit_code,
-                    "duration_ms": result.duration_ms,
-                    "error_message": result.error_message,
-                }
-            )
+    return step.model_copy(
+        update={
+            "status": "failed",
+            "error_message": "Only a strict sandbox can run.",
+            "duration_ms": 0,
+        }
+    )
+
+
+def _runtime_step(step: RunStep, node: RuntimeNode, sandbox: Sandbox) -> RunStep:
+    result = sandbox.run(
+        SandboxRequest(
+            runtime=node.runtime,
+            version=node.version,
+            entry=node.entry,
+            timeout_ms=min(max(node.timeoutMs, 1), 120_000),
+            source=node.source,
         )
+    )
+    failed = result.error_message is not None or result.exit_code != 0
+    return step.model_copy(
+        update={
+            "status": "failed" if failed else "success",
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+            "exit_code": result.exit_code,
+            "duration_ms": result.duration_ms,
+            "error_message": result.error_message,
+        }
+    )
+
+
+async def _drive(
+    run: RunDetail,
+    graph: GraphDoc,
+    sandbox: Sandbox,
+    publish: Callable[[RunDetail], Awaitable[None]],
+) -> AsyncIterator[str]:
+    if len(run.steps) != len(graph.nodes):
+        failed = run.model_copy(
+            update={"status": "failed", "finished_at": datetime.now(UTC)}
+        )
+        await publish(failed)
+        yield _sse("run.finished", _run_event(failed))
+        return
+    steps = list(run.steps)
+    for index, node in enumerate(graph.nodes):
+        step = steps[index]
+        if isinstance(node, RuntimeNode) and node.sandbox == "strict":
+            running = step.model_copy(update={"status": "running"})
+            steps[index] = running
+            current = run.model_copy(update={"status": "running", "steps": steps})
+            await publish(current)
+            yield _sse("step.started", _step_event(current, running))
+            done = await asyncio.to_thread(_runtime_step, step, node, sandbox)
+        else:
+            done = _other_step(step, node)
+        steps[index] = done
+        holding = run.model_copy(update={"status": "running", "steps": steps})
+        await publish(holding)
+        name = "step.failed" if done.status == "failed" else "step.finished"
+        yield _sse(name, _step_event(holding, done))
     status = "failed" if any(item.status == "failed" for item in steps) else "success"
-    return run.model_copy(
+    final = run.model_copy(
         update={
             "status": status,
             "finished_at": datetime.now(UTC),
             "steps": steps,
         }
     )
+    await publish(final)
+    yield _sse("run.finished", _run_event(final))
+
+
+async def _drive_run(
+    *,
+    user_id: str,
+    workspace_id: UUID,
+    agent_id: UUID,
+    run_id: UUID,
+    load: Callable[..., Awaitable[RunDetail | None]],
+    publish: Callable[[RunDetail], Awaitable[None]],
+    sandbox: Sandbox,
+) -> AsyncIterator[str]:
+    run = await load(
+        user_id=user_id,
+        workspace_id=workspace_id,
+        agent_id=agent_id,
+        run_id=run_id,
+    )
+    if run is None:
+        return
+    if run.status in {"success", "failed"}:
+        for event in _replay(run):
+            yield event
+        return
+    async with _driver_guard:
+        if run_id in _drivers:
+            watching = True
+        else:
+            _drivers.add(run_id)
+            watching = False
+    try:
+        if watching:
+            async for event in _watch(load, user_id, workspace_id, agent_id, run_id):
+                yield event
+            return
+        graph = _pending_graphs.get(run_id)
+        if graph is None:
+            failed = run.model_copy(
+                update={"status": "failed", "finished_at": datetime.now(UTC)}
+            )
+            await publish(failed)
+            yield _sse("run.finished", _run_event(failed))
+            return
+        async for event in _drive(run, graph, sandbox, publish):
+            yield event
+    finally:
+        if not watching:
+            _drivers.discard(run_id)
+            _pending_graphs.pop(run_id, None)
+
+
+async def _watch(
+    load: Callable[..., Awaitable[RunDetail | None]],
+    user_id: str,
+    workspace_id: UUID,
+    agent_id: UUID,
+    run_id: UUID,
+) -> AsyncIterator[str]:
+    seen: dict[UUID, str] = {}
+    for _ in range(700):
+        run = await load(
+            user_id=user_id,
+            workspace_id=workspace_id,
+            agent_id=agent_id,
+            run_id=run_id,
+        )
+        if run is None:
+            return
+        for step in run.steps:
+            if seen.get(step.id) == step.status:
+                continue
+            seen[step.id] = step.status
+            if step.status == "queued":
+                continue
+            name = "step.started" if step.status == "running" else "step.finished"
+            if step.status == "failed":
+                name = "step.failed"
+            yield _sse(name, _step_event(run, step))
+        if run.status in {"success", "failed"}:
+            yield _sse("run.finished", _run_event(run))
+            return
+        await asyncio.sleep(0.2)
 
 
 class _MemorySandbox:

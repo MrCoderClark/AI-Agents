@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { RuntimeBadge } from "@/components/canvas/RuntimeBadge";
 import type { RunDetail, RunSummary, RunStep } from "@/lib/run-types";
@@ -15,12 +15,69 @@ type RunScreenProps = {
 const TABS = ["Input", "Output", "Logs", "Timing"] as const;
 type Tab = (typeof TABS)[number];
 
+type StepPayload = {
+  step_id: string;
+  status: string;
+  stdout: string;
+  stderr: string;
+  exit_code: number | null;
+  duration_ms: number | null;
+  error_message: string | null;
+};
+
 export function RunScreen({ agentId, agentName, run, history }: RunScreenProps) {
+  const [live, setLive] = useState(run);
   const [selectedId, setSelectedId] = useState(run.steps[0]?.id ?? null);
   const [tab, setTab] = useState<Tab>("Input");
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
-  const selected = run.steps.find((step) => step.id === selectedId) ?? run.steps[0] ?? null;
+  const selected = live.steps.find((step) => step.id === selectedId) ?? live.steps[0] ?? null;
+
+  useEffect(() => {
+    if (run.status === "success" || run.status === "failed") {
+      return;
+    }
+    const source = new EventSource(
+      `/api/agents/runs/stream?agentId=${encodeURIComponent(agentId)}&runId=${encodeURIComponent(run.id)}`,
+    );
+    function onStep(event: Event) {
+      const data = JSON.parse((event as MessageEvent<string>).data) as StepPayload;
+      setLive((current) => ({
+        ...current,
+        status: current.status === "queued" ? "running" : current.status,
+        steps: current.steps.map((step) =>
+          step.id === data.step_id
+            ? {
+                ...step,
+                status: data.status,
+                stdout: data.stdout,
+                stderr: data.stderr,
+                exit_code: data.exit_code,
+                duration_ms: data.duration_ms,
+                error_message: data.error_message,
+              }
+            : step,
+        ),
+      }));
+    }
+    function onFinished(event: Event) {
+      const data = JSON.parse((event as MessageEvent<string>).data) as {
+        status: string;
+        finished_at: string | null;
+      };
+      setLive((current) => ({
+        ...current,
+        status: data.status,
+        finished_at: data.finished_at,
+      }));
+      source.close();
+    }
+    source.addEventListener("step.started", onStep);
+    source.addEventListener("step.finished", onStep);
+    source.addEventListener("step.failed", onStep);
+    source.addEventListener("run.finished", onFinished);
+    return () => source.close();
+  }, [agentId, run.id, run.status]);
 
   async function copyRunId() {
     try {
@@ -56,7 +113,7 @@ export function RunScreen({ agentId, agentName, run, history }: RunScreenProps) 
               {copied ? "Copied" : "Copy"}
             </button>
           </p>
-          <StatusPill status={run.status} />
+          <StatusPill status={live.status} />
         </div>
         {copyError ? (
           <p className="pt-2 text-xs text-danger" role="alert">
@@ -64,7 +121,7 @@ export function RunScreen({ agentId, agentName, run, history }: RunScreenProps) 
           </p>
         ) : null}
         <dl className="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-xs text-muted-foreground">
-          <Meta label="Duration" value={run.finished_at ? "Finished" : "Not finished"} />
+          <Meta label="Duration" value={live.finished_at ? "Finished" : "Not finished"} />
           <Meta label="Cost" value={run.cost_usd === null ? "Not available" : String(run.cost_usd)} />
           <Meta label="Trigger" value={run.trigger === "test" ? "Test" : run.trigger} />
           <Meta label="Version" value={run.version_id ?? "Draft"} />
@@ -73,11 +130,11 @@ export function RunScreen({ agentId, agentName, run, history }: RunScreenProps) 
       <div className="flex min-h-0 flex-1">
         <aside className="flex w-80 shrink-0 flex-col border-r border-border bg-surface">
           <h2 className="px-4 py-3 text-sm font-medium text-foreground">Steps</h2>
-          {run.steps.length === 0 ? (
+          {live.steps.length === 0 ? (
             <p className="px-4 text-sm text-muted-foreground">This run has no steps.</p>
           ) : (
             <ol className="min-h-0 flex-1 overflow-y-auto">
-              {run.steps.map((step) => (
+              {live.steps.map((step) => (
                 <li key={step.id}>
                   <button
                     className={`flex w-full items-start gap-3 border-l-2 px-4 py-3 text-left hover:bg-elevated ${
@@ -218,7 +275,9 @@ function StatusPill({ status }: { status: string }) {
   const label =
     status === "queued"
       ? "Queued"
-      : status === "success"
+      : status === "running"
+        ? "Running"
+        : status === "success"
         ? "Success"
         : status === "failed"
           ? "Failed"

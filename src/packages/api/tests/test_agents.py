@@ -387,6 +387,13 @@ def test_run_snapshots_nodes_in_order() -> None:
             json={},
         )
         run_id = started.json()["run_id"]
+        with client.stream(
+            "GET",
+            f"{runs_path}/{run_id}/stream",
+            headers=_auth(private_pem, "user_1"),
+        ) as streamed:
+            assert streamed.status_code == 200
+            events = "".join(streamed.iter_text())
         loaded = client.get(
             f"{runs_path}/{run_id}",
             headers=_auth(private_pem, "user_1"),
@@ -404,6 +411,8 @@ def test_run_snapshots_nodes_in_order() -> None:
         listed = client.get(runs_path, headers=_auth(private_pem, "user_1"))
     assert saved.status_code == 200
     assert started.status_code == 202
+    assert "event: step.started" in events
+    assert "event: run.finished" in events
     assert loaded.status_code == 200
     body = loaded.json()
     assert body["status"] == "success"

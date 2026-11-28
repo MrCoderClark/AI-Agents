@@ -73,6 +73,21 @@ export function RuntimeForm({ node }: RuntimeFormProps) {
         </div>
         <p className="font-normal text-text-muted">Version {node.version}</p>
       </div>
+      <label className={labelClass}>
+        Source
+        <textarea
+          className={`${fieldClass} min-h-40 font-mono`}
+          value={node.source}
+          spellCheck={false}
+          placeholder={node.runtime === "python" ? 'print("hello")' : 'console.log("hello")'}
+          onChange={(event) => commit({ ...node, source: event.target.value })}
+        />
+        <span className="font-normal text-text-muted">
+          {node.runtime === "python"
+            ? "Saved as main.py and run by the entry command."
+            : "Saved as main.js and run by the entry command."}
+        </span>
+      </label>
       <ListField
         label="Tools"
         value={tools}

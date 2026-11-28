@@ -68,6 +68,7 @@ class RuntimeNode(_Node):
     envKeys: list[str]
     tools: list[str]
     sandbox: SandboxProfile
+    source: str = ""
 
 
 Node = Annotated[AgentNode | RuntimeNode, Field(discriminator="kind")]
@@ -250,6 +251,24 @@ def _node_issues(node: Node) -> list[GraphIssue]:
                 nodeId=node.id,
                 path=f"{path}.entry",
                 message="Entry command is required.",
+            )
+        )
+    if "\x00" in node.source:
+        issues.append(
+            GraphIssue(
+                severity="error",
+                nodeId=node.id,
+                path=f"{path}.source",
+                message="Source must be text.",
+            )
+        )
+    elif len(node.source) > 100_000:
+        issues.append(
+            GraphIssue(
+                severity="error",
+                nodeId=node.id,
+                path=f"{path}.source",
+                message="Source must be 100000 characters or fewer.",
             )
         )
     return issues
