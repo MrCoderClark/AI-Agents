@@ -7,6 +7,7 @@ import { IssueList } from "./IssueList";
 
 const fieldClass =
   "rounded-md border border-border bg-canvas px-3 py-2 text-sm text-foreground disabled:cursor-not-allowed disabled:text-text-muted";
+const labelClass = "flex flex-col gap-1.5 text-xs font-medium text-muted-foreground";
 
 type AgentFormProps = {
   node: AgentNode;
@@ -31,7 +32,7 @@ export function AgentForm({ node }: AgentFormProps) {
 
   return (
     <form className="flex flex-col gap-4" onSubmit={(event) => event.preventDefault()}>
-      <label className="flex flex-col gap-2 text-sm text-foreground">
+      <label className={labelClass}>
         Title
         <input
           className={fieldClass}
@@ -39,7 +40,7 @@ export function AgentForm({ node }: AgentFormProps) {
           onChange={(event) => commit({ ...node, title: event.target.value })}
         />
       </label>
-      <label className="flex flex-col gap-2 text-sm text-foreground">
+      <label className={labelClass}>
         Model
         <input
           className={fieldClass}
@@ -47,7 +48,7 @@ export function AgentForm({ node }: AgentFormProps) {
           onChange={(event) => commit({ ...node, model: event.target.value })}
         />
       </label>
-      <label className="flex flex-col gap-2 text-sm text-foreground">
+      <label className={labelClass}>
         System prompt
         <textarea
           className={`${fieldClass} min-h-24`}
@@ -55,12 +56,13 @@ export function AgentForm({ node }: AgentFormProps) {
           onChange={(event) => commit({ ...node, systemPrompt: event.target.value })}
         />
       </label>
-      <label className="flex flex-col gap-2 text-sm text-foreground">
+      <label className={labelClass}>
         Temperature
         <span className="font-mono text-xs tabular-nums text-muted-foreground">
           {node.temperature.toFixed(1)}
         </span>
         <input
+          className="accent-accent"
           type="range"
           min={0}
           max={2}
@@ -69,7 +71,7 @@ export function AgentForm({ node }: AgentFormProps) {
           onChange={(event) => commit({ ...node, temperature: Number(event.target.value) })}
         />
       </label>
-      <label className="flex flex-col gap-2 text-sm text-foreground">
+      <label className={labelClass}>
         Max tokens
         <input
           className={fieldClass}
@@ -85,7 +87,7 @@ export function AgentForm({ node }: AgentFormProps) {
           }}
         />
       </label>
-      <label className="flex flex-col gap-2 text-sm text-foreground">
+      <label className={labelClass}>
         Output schema
         <textarea
           className={`${fieldClass} min-h-24 font-mono`}
@@ -149,7 +151,7 @@ export function ErrorAndTimeout({
 }) {
   return (
     <>
-      <label className="flex flex-col gap-2 text-sm text-foreground">
+      <label className={labelClass}>
         On error
         <select
           className={fieldClass}
@@ -166,7 +168,7 @@ export function ErrorAndTimeout({
           <option value="continue">Continue</option>
         </select>
       </label>
-      <label className="flex flex-col gap-2 text-sm text-foreground">
+      <label className={labelClass}>
         Timeout (ms)
         <input
           className={fieldClass}

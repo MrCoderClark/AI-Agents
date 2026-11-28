@@ -1,8 +1,6 @@
 import type { GraphNode } from "@ai-agents/graph";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 
-import { RuntimeBadge } from "./RuntimeBadge";
-
 export type CardData = {
   node: GraphNode;
   errors: number;
@@ -11,28 +9,46 @@ export type CardData = {
 
 export function NodeCard({ data, selected }: NodeProps<Node<CardData>>) {
   const { node, errors, warnings } = data;
-  const subtitle =
-    node.kind === "agent" ? node.model || "No model" : node.entry || "No entry command";
+  const kindLabel =
+    node.kind === "agent" ? "Agent" : node.runtime === "python" ? "Python" : "Node.js";
+  const dot =
+    node.kind === "agent"
+      ? "bg-accent"
+      : node.runtime === "python"
+        ? "bg-runtime-py"
+        : "bg-runtime-js";
+  const detail = node.kind === "runtime" ? node.entry : node.model;
   return (
     <article
-      className={`flex w-56 flex-col gap-2 rounded-lg border bg-surface p-3 shadow-e1 ${
-        selected ? "border-accent shadow-e2" : "border-border-strong"
+      style={{ width: 260 }}
+      className={`rounded-xl border bg-surface px-3.5 py-3 shadow-e2 ${
+        selected ? "border-accent" : "border-border-strong"
       }`}
     >
-      <Handle type="target" position={Position.Left} />
-      <header className="flex items-start justify-between gap-2">
-        <h3 className="min-w-0 truncate text-sm font-medium text-foreground">{node.title}</h3>
-        <p className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-          <svg viewBox="0 0 16 16" className="size-3" aria-hidden="true">
-            <circle cx="8" cy="8" r="4" fill="currentColor" />
-          </svg>
-          Idle
-        </p>
+      <Handle
+        type="target"
+        position={Position.Left}
+        className="!size-2.5 !border-border-strong !bg-surface"
+      />
+      <header className="flex items-center gap-2">
+        <span
+          style={{ width: 8, height: 8 }}
+          className={`shrink-0 rounded-full ${dot}`}
+          aria-hidden="true"
+        />
+        <h3 className="min-w-0 flex-1 truncate text-base font-medium text-foreground">{node.title}</h3>
       </header>
-      <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
-      {node.kind === "runtime" ? <RuntimeBadge runtime={node.runtime} /> : null}
+      <p className="mt-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span>{kindLabel}</span>
+        <StatusMark errors={errors} warnings={warnings} />
+      </p>
+      {detail ? (
+        <p className="mt-2 break-all rounded-md bg-elevated px-2 py-1 font-mono text-xs leading-4 text-muted-foreground">
+          {detail}
+        </p>
+      ) : null}
       {node.kind === "runtime" && node.tools.length > 0 ? (
-        <ul className="flex flex-wrap gap-1">
+        <ul className="mt-2 flex flex-wrap gap-1">
           {node.tools.map((tool) => (
             <li
               key={tool}
@@ -43,23 +59,40 @@ export function NodeCard({ data, selected }: NodeProps<Node<CardData>>) {
           ))}
         </ul>
       ) : null}
-      {errors > 0 ? (
-        <p className="flex items-center gap-1 text-xs text-danger">
-          <svg viewBox="0 0 16 16" className="size-3" aria-hidden="true">
-            <rect x="3" y="3" width="10" height="10" fill="currentColor" />
-          </svg>
-          {errors === 1 ? "1 error" : `${errors} errors`}
-        </p>
-      ) : null}
-      {warnings > 0 ? (
-        <p className="flex items-center gap-1 text-xs text-warning">
-          <svg viewBox="0 0 16 16" className="size-3" aria-hidden="true">
-            <path d="M8 2.5 14 13.5H2Z" fill="currentColor" />
-          </svg>
-          {warnings === 1 ? "1 warning" : `${warnings} warnings`}
-        </p>
-      ) : null}
-      <Handle type="source" position={Position.Right} />
+      <Handle
+        type="source"
+        position={Position.Right}
+        className="!size-2 !border-border-strong !bg-surface"
+      />
     </article>
+  );
+}
+
+function StatusMark({ errors, warnings }: { errors: number; warnings: number }) {
+  if (errors > 0) {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 text-danger">
+        <span className="size-2 shrink-0 bg-danger" aria-hidden="true" />
+        {errors === 1 ? "1 error" : `${errors} errors`}
+      </span>
+    );
+  }
+  if (warnings > 0) {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 text-warning">
+        <span
+          className="size-2 shrink-0 bg-warning"
+          style={{ clipPath: "polygon(50% 0, 100% 100%, 0 100%)" }}
+          aria-hidden="true"
+        />
+        {warnings === 1 ? "1 warning" : `${warnings} warnings`}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1">
+      <span className="size-2 shrink-0 rounded-full bg-muted-foreground" aria-hidden="true" />
+      Idle
+    </span>
   );
 }

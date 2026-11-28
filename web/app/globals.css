@@ -12,3 +12,7 @@
     @apply border-border outline-ring/50;
   }
 }
+
+.react-flow__node-graph {
+  overflow: visible;
+}

@@ -8,6 +8,7 @@ import { IssueList } from "./IssueList";
 
 const fieldClass =
   "rounded-md border border-border bg-canvas px-3 py-2 text-sm text-foreground disabled:cursor-not-allowed disabled:text-text-muted";
+const labelClass = "flex flex-col gap-1.5 text-xs font-medium text-muted-foreground";
 
 type RuntimeFormProps = {
   node: RuntimeNode;
@@ -45,7 +46,7 @@ export function RuntimeForm({ node }: RuntimeFormProps) {
 
   return (
     <form className="flex flex-col gap-4" onSubmit={(event) => event.preventDefault()}>
-      <label className="flex flex-col gap-2 text-sm text-foreground">
+      <label className={labelClass}>
         Title
         <input
           className={fieldClass}
@@ -53,9 +54,13 @@ export function RuntimeForm({ node }: RuntimeFormProps) {
           onChange={(event) => commit({ ...node, title: event.target.value })}
         />
       </label>
-      <div className="flex flex-col gap-2 text-sm text-foreground">
+      <div className="flex flex-col gap-1.5 text-xs font-medium text-muted-foreground">
         Runtime
-        <div className="flex gap-2" role="group" aria-label="Runtime">
+        <div
+          className="grid grid-cols-2 gap-0.5 rounded-md border border-border bg-canvas p-0.5"
+          role="group"
+          aria-label="Runtime"
+        >
           <RuntimeChoice
             pressed={node.runtime === "python"}
             onClick={() => chooseRuntime("python")}
@@ -66,9 +71,15 @@ export function RuntimeForm({ node }: RuntimeFormProps) {
             Node.js
           </RuntimeChoice>
         </div>
-        <p className="text-xs text-muted-foreground">Version {node.version}</p>
+        <p className="font-normal text-text-muted">Version {node.version}</p>
       </div>
-      <label className="flex flex-col gap-2 text-sm text-foreground">
+      <ListField
+        label="Tools"
+        value={tools}
+        onChange={setTools}
+        onBlur={() => commit({ ...node, tools: lines(tools) })}
+      />
+      <label className={labelClass}>
         Entry command
         <input
           className={`${fieldClass} font-mono`}
@@ -76,7 +87,7 @@ export function RuntimeForm({ node }: RuntimeFormProps) {
           onChange={(event) => commit({ ...node, entry: event.target.value })}
         />
       </label>
-      <label className="flex flex-col gap-2 text-sm text-foreground">
+      <label className={labelClass}>
         Working directory
         <input
           className={fieldClass}
@@ -96,7 +107,7 @@ export function RuntimeForm({ node }: RuntimeFormProps) {
         onChange={setEnvKeys}
         onBlur={() => commit({ ...node, envKeys: lines(envKeys) })}
       />
-      <label className="flex flex-col gap-2 text-sm text-foreground">
+      <label className={labelClass}>
         Sandbox profile
         <select
           className={fieldClass}
@@ -113,12 +124,6 @@ export function RuntimeForm({ node }: RuntimeFormProps) {
           <option value="open">Open</option>
         </select>
       </label>
-      <ListField
-        label="Tools"
-        value={tools}
-        onChange={setTools}
-        onBlur={() => commit({ ...node, tools: lines(tools) })}
-      />
       <ErrorAndTimeout
         onError={node.onError}
         timeoutMs={node.timeoutMs}
@@ -141,8 +146,10 @@ function RuntimeChoice({
 }) {
   return (
     <button
-      className={`rounded-md border px-3 py-2 text-sm enabled:hover:bg-elevated ${
-        pressed ? "border-accent bg-accent-soft text-foreground" : "border-border text-foreground"
+      className={`rounded border px-3 py-1.5 text-sm ${
+        pressed
+          ? "border-accent bg-accent-soft font-medium text-foreground"
+          : "border-transparent text-muted-foreground hover:bg-elevated hover:text-foreground"
       }`}
       type="button"
       aria-pressed={pressed}
@@ -165,7 +172,7 @@ function ListField({
   onBlur: () => void;
 }) {
   return (
-    <label className="flex flex-col gap-2 text-sm text-foreground">
+    <label className={labelClass}>
       {label}
       <textarea
         className={`${fieldClass} min-h-16 font-mono`}
