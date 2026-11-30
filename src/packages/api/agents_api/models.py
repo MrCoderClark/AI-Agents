@@ -6,7 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import DateTime, ForeignKey, Integer, Numeric, String, Text, Uuid
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from agents_api.db import Base
@@ -101,6 +101,40 @@ class RunStepRow(Base):
     tokens: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
     error: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
     artefact_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class EvalSuiteRow(Base):
+    """One suite per agent. Results and publish gating come later."""
+
+    __tablename__ = "eval_suites"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    workspace_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("workspaces.id", ondelete="CASCADE")
+    )
+    agent_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("agents.id", ondelete="CASCADE"), unique=True
+    )
+    name: Mapped[str] = mapped_column(String(80))
+    threshold: Mapped[Decimal] = mapped_column(Numeric(4, 3))
+
+
+class EvalCaseRow(Base):
+    """A saved input and expected output. A run has not scored it yet."""
+
+    __tablename__ = "eval_cases"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    suite_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("eval_suites.id", ondelete="CASCADE")
+    )
+    workspace_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("workspaces.id", ondelete="CASCADE")
+    )
+    input: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    expected: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    tags: Mapped[list[str]] = mapped_column(ARRAY(Text()))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class AuditLogRow(Base):
