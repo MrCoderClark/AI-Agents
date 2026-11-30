@@ -1,11 +1,18 @@
 import { apiFetch } from "@/lib/workspaces";
 
+export type EvalResult = {
+  passed: boolean;
+  actual: Record<string, unknown>;
+  duration_ms: number;
+};
+
 export type EvalCase = {
   id: string;
   suite_id: string;
   input: Record<string, unknown>;
   expected: Record<string, unknown>;
   tags: string[];
+  result: EvalResult | null;
 };
 
 export type EvalSuite = {
@@ -14,6 +21,8 @@ export type EvalSuite = {
   name: string;
   threshold: number;
   cases: EvalCase[];
+  last_run_at: string | null;
+  duration_ms: number | null;
 };
 
 export function caseText(value: Record<string, unknown>): string {
@@ -69,6 +78,28 @@ export async function createEvalCase(
     };
   }
   return { ok: true, evalCase: (await response.json()) as EvalCase };
+}
+
+type RunResult = { ok: true } | { ok: false; status: number; message: string };
+
+export async function runEvalSuite(
+  token: string,
+  workspaceId: string,
+  agentId: string,
+): Promise<RunResult> {
+  const response = await apiFetch(
+    token,
+    `/workspaces/${workspaceId}/agents/${agentId}/evals/run`,
+    { method: "POST", body: "{}" },
+  );
+  if (!response.ok) {
+    return {
+      ok: false,
+      status: response.status,
+      message: await readError(response, "Could not run the suite"),
+    };
+  }
+  return { ok: true };
 }
 
 async function readError(response: Response, fallback: string): Promise<string> {

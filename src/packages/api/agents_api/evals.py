@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Protocol
@@ -23,7 +24,15 @@ from agents_api.agents import (
 )
 from agents_api.auth import AccessToken, require_access_token
 from agents_api.db import get_sessionmaker
-from agents_api.models import AuditLogRow, EvalCaseRow, EvalSuiteRow
+from agents_api.graph import GraphDoc, RuntimeNode
+from agents_api.models import (
+    AuditLogRow,
+    EvalCaseRow,
+    EvalResultRow,
+    EvalRunRow,
+    EvalSuiteRow,
+)
+from agents_runtime.sandbox import DockerSandbox, Sandbox, SandboxRequest
 
 _SUITE_NAME = "Suite"
 _THRESHOLD = Decimal("1.000")
@@ -39,12 +48,19 @@ class EvalCaseCreate(BaseModel):
     tags: list[str] = Field(default_factory=list)
 
 
+class EvalResult(BaseModel):
+    passed: bool
+    actual: dict[str, Any]
+    duration_ms: int
+
+
 class EvalCase(BaseModel):
     id: UUID
     suite_id: UUID
     input: dict[str, Any]
     expected: dict[str, Any]
     tags: list[str]
+    result: EvalResult | None = None
 
 
 class EvalSuite(BaseModel):
@@ -53,6 +69,16 @@ class EvalSuite(BaseModel):
     name: str
     threshold: float
     cases: list[EvalCase]
+    last_run_at: datetime | None = None
+    duration_ms: int | None = None
+
+
+@dataclass(frozen=True)
+class CaseScore:
+    case_id: UUID
+    passed: bool
+    actual: dict[str, Any]
+    duration_ms: int
 
 
 class EvalStore(Protocol):
@@ -68,6 +94,15 @@ class EvalStore(Protocol):
         agent_id: UUID,
         case: EvalCaseCreate,
     ) -> EvalCase | None: ...
+
+    async def save_run(
+        self,
+        *,
+        user_id: str,
+        workspace_id: UUID,
+        agent_id: UUID,
+        scores: list[CaseScore],
+    ) -> EvalSuite | None: ...
 
 
 class InMemoryEvalStore:
@@ -122,6 +157,50 @@ class InMemoryEvalStore:
             )
             return saved
 
+    async def save_run(
+        self,
+        *,
+        user_id: str,
+        workspace_id: UUID,
+        agent_id: UUID,
+        scores: list[CaseScore],
+    ) -> EvalSuite | None:
+        async with self._lock:
+            current = self._suites.get(agent_id)
+            if current is None or current.id is None:
+                return None
+            by_id = {score.case_id: score for score in scores}
+            cases: list[EvalCase] = []
+            for case in current.cases:
+                score = by_id.get(case.id)
+                if score is None:
+                    cases.append(case)
+                    continue
+                cases.append(
+                    case.model_copy(
+                        update={
+                            "result": EvalResult(
+                                passed=score.passed,
+                                actual=score.actual,
+                                duration_ms=score.duration_ms,
+                            )
+                        }
+                    )
+                )
+            duration = sum(score.duration_ms for score in scores)
+            updated = current.model_copy(
+                update={
+                    "cases": cases,
+                    "last_run_at": datetime.now(UTC),
+                    "duration_ms": duration,
+                }
+            )
+            self._suites[agent_id] = updated
+            self.audits.append(
+                ("eval.run_finished", user_id, str(workspace_id), str(current.id))
+            )
+            return updated
+
 
 class SqlEvalStore:
     def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
@@ -133,22 +212,7 @@ class SqlEvalStore:
         async with self._sessions() as session, session.begin():
             await _bind_user(session, user_id)
             await _require_member_row(session, user_id, workspace_id)
-            if await _owned_row(session, workspace_id, agent_id) is None:
-                return None
-            suite = await _suite_row(session, workspace_id, agent_id)
-            if suite is None:
-                return _empty_suite(agent_id)
-            rows = (
-                await session.scalars(
-                    select(EvalCaseRow)
-                    .where(
-                        EvalCaseRow.suite_id == suite.id,
-                        EvalCaseRow.workspace_id == workspace_id,
-                    )
-                    .order_by(EvalCaseRow.created_at, EvalCaseRow.id)
-                )
-            ).all()
-            return _suite_from_row(suite, rows)
+            return await _load_suite(session, workspace_id, agent_id)
 
     async def add_case(
         self,
@@ -212,6 +276,65 @@ class SqlEvalStore:
             tags=list(case.tags),
         )
 
+    async def save_run(
+        self,
+        *,
+        user_id: str,
+        workspace_id: UUID,
+        agent_id: UUID,
+        scores: list[CaseScore],
+    ) -> EvalSuite | None:
+        now = datetime.now(UTC)
+        run_id = uuid4()
+        async with self._sessions() as session, session.begin():
+            await _bind_user(session, user_id)
+            await _require_member_row(session, user_id, workspace_id)
+            suite = await _suite_row(session, workspace_id, agent_id)
+            if suite is None:
+                return None
+            rows = await _case_rows(session, workspace_id, suite.id)
+            known = {row.id for row in rows}
+            if any(score.case_id not in known for score in scores):
+                return None
+            duration = sum(score.duration_ms for score in scores)
+            failed = any(not score.passed for score in scores)
+            status = "failed" if failed else "success"
+            await session.execute(
+                insert(EvalRunRow).values(
+                    id=run_id,
+                    workspace_id=workspace_id,
+                    agent_id=agent_id,
+                    suite_id=suite.id,
+                    status=status,
+                    started_at=now,
+                    finished_at=now,
+                    duration_ms=duration,
+                )
+            )
+            for score in scores:
+                await session.execute(
+                    insert(EvalResultRow).values(
+                        id=uuid4(),
+                        workspace_id=workspace_id,
+                        eval_run_id=run_id,
+                        case_id=score.case_id,
+                        passed=score.passed,
+                        actual=score.actual,
+                        duration_ms=score.duration_ms,
+                    )
+                )
+            await session.execute(
+                insert(AuditLogRow).values(
+                    id=uuid4(),
+                    workspace_id=workspace_id,
+                    actor=user_id,
+                    action="eval.run_finished",
+                    target=str(run_id),
+                    ts=now,
+                )
+            )
+            return await _load_suite(session, workspace_id, agent_id)
+
 
 def get_eval_store() -> EvalStore:
     try:
@@ -261,6 +384,51 @@ async def create_eval_case(
         workspace_id=workspace_id,
         agent_id=agent_id,
         case=_clean_case(body),
+    )
+    if saved is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return saved
+
+
+def get_eval_sandbox() -> Sandbox:
+    return DockerSandbox()
+
+
+@router.post("/workspaces/{workspace_id}/agents/{agent_id}/evals/run")
+async def run_eval_suite(
+    workspace_id: UUID,
+    agent_id: UUID,
+    token: AccessToken = Depends(require_access_token),
+    agents: AgentStore = Depends(get_agent_store),
+    store: EvalStore = Depends(get_eval_store),
+    sandbox: Sandbox = Depends(get_eval_sandbox),
+) -> EvalSuite:
+    await _require_agent(agents, token.subject, workspace_id, agent_id)
+    try:
+        graph = await agents.get_graph(
+            user_id=token.subject, workspace_id=workspace_id, agent_id=agent_id
+        )
+    except MissingWorkspace:
+        raise HTTPException(status_code=404, detail="Workspace not found") from None
+    if graph is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    if len(graph.nodes) == 0:
+        raise HTTPException(status_code=422, detail="Add a node before running.")
+    suite = await store.get_suite(
+        user_id=token.subject, workspace_id=workspace_id, agent_id=agent_id
+    )
+    if suite is None or suite.id is None:
+        raise HTTPException(status_code=422, detail="Add a case before running.")
+    if len(suite.cases) == 0:
+        raise HTTPException(status_code=422, detail="Add a case before running.")
+    scores: list[CaseScore] = []
+    for case in suite.cases:
+        scores.append(await asyncio.to_thread(score_case, graph, case, sandbox))
+    saved = await store.save_run(
+        user_id=token.subject,
+        workspace_id=workspace_id,
+        agent_id=agent_id,
+        scores=scores,
     )
     if saved is None:
         raise HTTPException(status_code=404, detail="Agent not found")
@@ -342,20 +510,163 @@ async def _suite_row(
     )
 
 
-def _suite_from_row(suite: EvalSuiteRow, rows: Sequence[EvalCaseRow]) -> EvalSuite:
-    return EvalSuite(
-        id=suite.id,
-        agent_id=suite.agent_id,
-        name=suite.name,
-        threshold=float(suite.threshold),
-        cases=[
+async def _case_rows(
+    session: AsyncSession, workspace_id: UUID, suite_id: UUID
+) -> Sequence[EvalCaseRow]:
+    return (
+        await session.scalars(
+            select(EvalCaseRow)
+            .where(
+                EvalCaseRow.suite_id == suite_id,
+                EvalCaseRow.workspace_id == workspace_id,
+            )
+            .order_by(EvalCaseRow.created_at, EvalCaseRow.id)
+        )
+    ).all()
+
+
+async def _load_suite(
+    session: AsyncSession, workspace_id: UUID, agent_id: UUID
+) -> EvalSuite | None:
+    if await _owned_row(session, workspace_id, agent_id) is None:
+        return None
+    suite = await _suite_row(session, workspace_id, agent_id)
+    if suite is None:
+        return _empty_suite(agent_id)
+    rows = await _case_rows(session, workspace_id, suite.id)
+    run = await session.scalar(
+        select(EvalRunRow)
+        .where(
+            EvalRunRow.suite_id == suite.id,
+            EvalRunRow.workspace_id == workspace_id,
+        )
+        .order_by(EvalRunRow.finished_at.desc(), EvalRunRow.id.desc())
+        .limit(1)
+    )
+    results: dict[UUID, EvalResultRow] = {}
+    last_run_at: datetime | None = None
+    duration_ms: int | None = None
+    if run is not None:
+        last_run_at = run.finished_at
+        duration_ms = run.duration_ms
+        found = (
+            await session.scalars(
+                select(EvalResultRow).where(EvalResultRow.eval_run_id == run.id)
+            )
+        ).all()
+        results = {row.case_id: row for row in found}
+    return _suite_from_row(suite, rows, results, last_run_at, duration_ms)
+
+
+def _suite_from_row(
+    suite: EvalSuiteRow,
+    rows: Sequence[EvalCaseRow],
+    results: dict[UUID, EvalResultRow],
+    last_run_at: datetime | None,
+    duration_ms: int | None,
+) -> EvalSuite:
+    cases: list[EvalCase] = []
+    for row in rows:
+        score = results.get(row.id)
+        result = None if score is None else _result_from_row(score)
+        cases.append(
             EvalCase(
                 id=row.id,
                 suite_id=row.suite_id,
                 input=row.input,
                 expected=row.expected,
                 tags=list(row.tags),
+                result=result,
             )
-            for row in rows
-        ],
+        )
+    return EvalSuite(
+        id=suite.id,
+        agent_id=suite.agent_id,
+        name=suite.name,
+        threshold=float(suite.threshold),
+        cases=cases,
+        last_run_at=last_run_at,
+        duration_ms=duration_ms,
     )
+
+
+def _result_from_row(row: EvalResultRow) -> EvalResult:
+    return EvalResult(
+        passed=row.passed,
+        actual=row.actual,
+        duration_ms=row.duration_ms,
+    )
+
+
+@dataclass(frozen=True)
+class _RunOutput:
+    text: str
+    error: str | None
+    duration_ms: int
+    finished: bool
+
+
+def score_case(graph: GraphDoc, case: EvalCase, sandbox: Sandbox) -> CaseScore:
+    output = _execute(graph, sandbox)
+    matched = _normalize(output.text) == _normalize(_field_text(case.expected))
+    passed = matched and output.finished
+    visible = output.text
+    if not passed and output.error:
+        if output.text == "":
+            visible = output.error
+        else:
+            visible = f"{output.text.rstrip()}\n{output.error}"
+    return CaseScore(
+        case_id=case.id,
+        passed=passed,
+        actual={"text": visible},
+        duration_ms=output.duration_ms,
+    )
+
+
+def _execute(graph: GraphDoc, sandbox: Sandbox) -> _RunOutput:
+    chunks: list[str] = []
+    errors: list[str] = []
+    duration = 0
+    finished = True
+    saw_runtime = False
+    for node in graph.nodes:
+        if not isinstance(node, RuntimeNode):
+            continue
+        saw_runtime = True
+        if node.sandbox != "strict":
+            finished = False
+            errors.append("Only a strict sandbox can run.")
+            continue
+        result = sandbox.run(
+            SandboxRequest(
+                runtime=node.runtime,
+                version=node.version,
+                entry=node.entry,
+                timeout_ms=min(max(node.timeoutMs, 1), 120_000),
+                source=node.source,
+            )
+        )
+        duration += result.duration_ms
+        if result.exit_code is None:
+            finished = False
+        if result.stdout:
+            chunks.append(result.stdout)
+        if result.error_message:
+            errors.append(result.error_message)
+    if not saw_runtime:
+        finished = False
+        errors.append("Add a runtime node before running.")
+    error = "\n".join(errors) if errors else None
+    return _RunOutput("".join(chunks), error, duration, finished)
+
+
+def _normalize(value: str) -> str:
+    return value.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def _field_text(value: dict[str, Any]) -> str:
+    text = value.get("text")
+    if isinstance(text, str):
+        return text
+    return json.dumps(value, sort_keys=True)
