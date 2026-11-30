@@ -14,6 +14,7 @@ from agents_api.auth import (
     get_verifier,
     require_access_token,
 )
+from agents_api.evals import router as evals_router
 from agents_api.workspaces import router as workspaces_router
 
 
@@ -40,6 +41,7 @@ def _warm_jwks() -> None:
 app = FastAPI(title="AI Agents Builder", version="0.1.0", lifespan=_lifespan)
 app.include_router(workspaces_router)
 app.include_router(agents_router)
+app.include_router(evals_router)
 
 
 @app.get("/health")

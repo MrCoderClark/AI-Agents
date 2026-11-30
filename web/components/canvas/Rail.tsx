@@ -2,18 +2,20 @@ import { Icon, type IconName } from "./icons";
 
 type RailProps = {
   agentId: string;
+  active?: "canvas" | "evals";
 };
 
 const LATER: { label: string; icon: IconName; reason: string }[] = [
   { label: "Files", icon: "file", reason: "Files start in a later phase" },
   { label: "Code", icon: "code", reason: "Code view starts in a later phase" },
-  { label: "Evals", icon: "flask", reason: "Evals start in a later phase" },
   { label: "Settings", icon: "settings", reason: "Settings start in a later phase" },
 ];
 
 const itemClass = "flex size-9 items-center justify-center rounded-md";
+const currentClass = `${itemClass} border border-accent bg-accent-soft text-foreground`;
+const idleClass = `${itemClass} text-muted-foreground hover:bg-elevated hover:text-foreground`;
 
-export function Rail({ agentId }: RailProps) {
+export function Rail({ agentId, active = "canvas" }: RailProps) {
   return (
     <nav
       className="flex h-full w-14 shrink-0 flex-col items-center gap-2 border-r border-border bg-surface py-3"
@@ -26,21 +28,30 @@ export function Rail({ agentId }: RailProps) {
         A
       </span>
       <a
-        className={`${itemClass} border border-accent bg-accent-soft text-foreground`}
+        className={active === "canvas" ? currentClass : idleClass}
         href={`/agents/${agentId}`}
-        aria-current="page"
+        aria-current={active === "canvas" ? "page" : undefined}
         aria-label="Canvas"
         title="Canvas"
       >
         <Icon name="workflow" className="size-5" />
       </a>
       <a
-        className={`${itemClass} text-muted-foreground hover:bg-elevated hover:text-foreground`}
+        className={idleClass}
         href="/agents"
         aria-label="Agents"
         title="Agents"
       >
         <Icon name="layers" className="size-5" />
+      </a>
+      <a
+        className={active === "evals" ? currentClass : idleClass}
+        href={`/agents/${agentId}/evals`}
+        aria-current={active === "evals" ? "page" : undefined}
+        aria-label="Evals"
+        title="Evals"
+      >
+        <Icon name="flask" className="size-5" />
       </a>
       {LATER.map((item) => (
         <button
