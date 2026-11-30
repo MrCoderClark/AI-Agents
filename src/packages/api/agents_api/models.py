@@ -5,7 +5,16 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, Integer, Numeric, String, Text, Uuid
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    Uuid,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -104,7 +113,7 @@ class RunStepRow(Base):
 
 
 class EvalSuiteRow(Base):
-    """One suite per agent. Results and publish gating come later."""
+    """One suite per agent. Publish gating comes later."""
 
     __tablename__ = "eval_suites"
 
@@ -119,8 +128,49 @@ class EvalSuiteRow(Base):
     threshold: Mapped[Decimal] = mapped_column(Numeric(4, 3))
 
 
+class EvalRunRow(Base):
+    """One execution of a suite. Each case gets a result row."""
+
+    __tablename__ = "eval_runs"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    workspace_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("workspaces.id", ondelete="CASCADE")
+    )
+    agent_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("agents.id", ondelete="CASCADE")
+    )
+    suite_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("eval_suites.id", ondelete="CASCADE")
+    )
+    status: Mapped[str] = mapped_column(String(16))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    duration_ms: Mapped[int] = mapped_column(Integer)
+
+
+class EvalResultRow(Base):
+    """The latest score for a case comes from the newest eval run."""
+
+    __tablename__ = "eval_results"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    workspace_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("workspaces.id", ondelete="CASCADE")
+    )
+    eval_run_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("eval_runs.id", ondelete="CASCADE")
+    )
+    case_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("eval_cases.id", ondelete="CASCADE")
+    )
+    passed: Mapped[bool] = mapped_column(Boolean)
+    actual: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    duration_ms: Mapped[int] = mapped_column(Integer)
+
+
 class EvalCaseRow(Base):
-    """A saved input and expected output. A run has not scored it yet."""
+    """A saved input and expected output."""
 
     __tablename__ = "eval_cases"
 
